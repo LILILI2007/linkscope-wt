@@ -63,6 +63,37 @@ assume-unchanged can hide edits. This mode requests no optional Git locks
 and does not change persistent Git configuration. Git status can invoke
 configured filters. Use only trusted repositories.
 
+## Check edits hidden by index flags
+
+Use this alongside `--local-changes` if you have ever asked Git to
+assume a tracked file is unchanged or to skip a worktree path.
+
+```sh
+python linkscope.py -C /work/main --flagged-changes --json
+python linkscope.py -C /work/main --flagged-changes --select /work/topic
+```
+
+For each selected checkout, `flagged` counts paths reported by
+`git ls-files -v --stage` as assume-unchanged, skip-worktree or both.
+The tool loads their staged versions into a temporary index with the
+flags cleared and asks Git to compare the working files. It leaves the
+real flags in place. Exit 1 means at least one difference in `changed`,
+including deleted assume-unchanged files. A deletion with skip-worktree
+set counts separately in `skipped_deletions` and does not cause exit 1.
+Sparse checkouts routinely omit these files. Review both counts.
+Exit 0 covers only the reported flagged entries. To locate candidates,
+run `git ls-files -v` locally and look for h, S or s. File names are
+omitted from normal Linkscope output.
+
+Use trusted, idle repositories. Git can invoke clean filters. Comparisons
+use Git's normalization and mode rules, with safecrlf checks disabled
+for these commands. Only flagged paths populate the temporary index,
+so keep relevant .gitattributes files present on disk. Git can clear
+skip bits on materialized sparse paths before reporting flags. The
+scan can expand a sparse index in memory and take time on large trees.
+Flagged submodules, unexpected Git diagnostics and inspection failures
+return 2. The same checkout layout requirements as `--operations` apply.
+
 ## Before retiring detached worktrees
 
 Use this separate read-only mode to check a group for commits that

@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 
 
@@ -94,6 +95,60 @@ def operations(repo, selected):
     for root, private in checked_roots(repo, selected, git_env()):
         names = set(os.listdir(private))
         reports.append(dict(root=root, markers=[m for m in OPERATION_MARKERS if m in names]))
+    return reports
+
+
+def flagged_changes(repo, selected):
+    env = git_env()
+    reports = []
+    for root, _ in checked_roots(repo, selected, env):
+        def run(*args, data=b"", context=env):
+            proc = subprocess.run(
+                ["git", "-C", root, "-c", "core.fsmonitor=false",
+                 "-c", "core.splitIndex=false", "-c", "core.ignoreStat=false",
+                 "-c", "advice.sparseIndexExpanded=false", "-c", "core.safecrlf=false", *args],
+                env=context, input=data, capture_output=True, check=True)
+            if proc.stderr:
+                raise ValueError("Git emitted diagnostics: " + os.fsdecode(proc.stderr))
+            return proc.stdout
+
+        entries = []
+        flags = {}
+        for record in run("ls-files", "-v", "--stage", "-z").split(b"\0"):
+            if not record:
+                continue
+            tag, entry = record.split(b" ", 1)
+            if tag != b"S" and not tag.islower():
+                continue
+            header, path = entry.split(b"\t", 1)
+            mode, _, stage = header.split()
+            if stage != b"0" or mode == b"160000" or tag not in (b"h", b"S", b"s"):
+                raise ValueError("Unsupported flagged index entry")
+            flags[path] = tag
+            entries.append(entry + b"\0")
+
+        changed = omitted = 0
+        if entries:
+            # A fresh index has no skip bits or trusted stat cache.
+            with tempfile.TemporaryDirectory() as tmp:
+                alt = dict(env, GIT_INDEX_FILE=os.path.abspath(os.path.join(tmp, "index")))
+                options = ("-c", "core.sparseCheckout=false", "-c", "index.sparse=false")
+                run(*options, "update-index", "-z", "--index-info",
+                    data=b"".join(entries), context=alt)
+                diff = run(*options, "diff", "--name-status", "-z", "--no-renames",
+                           "--no-ext-diff", "--no-textconv", context=alt)
+            fields = diff.split(b"\0")
+            if fields.pop() or len(fields) % 2:
+                raise ValueError("Unexpected Git diff format")
+            for status, path in zip(fields[::2], fields[1::2]):
+                if path not in flags or status not in (b"D", b"M", b"T"):
+                    raise ValueError("Unexpected flagged difference")
+                if status == b"D" and flags[path] in (b"S", b"s"):
+                    omitted += 1
+                else:
+                    changed += 1
+        reports.append(dict(root=root, flagged=len(flags), changed=changed,
+                            skipped_deletions=omitted))
     return reports
 
 
@@ -254,11 +309,22 @@ def main():
     modes.add_argument("--list", action="store_true", help="list roots without scanning")
     modes.add_argument("--detached-commits", action="store_true",
                        help="find commits unique to selected detached heads, no file scan")
+    modes.add_argument("--flagged-changes", action="store_true",
+                       help="compare assume-unchanged and skip-worktree entries using a temporary index")
     modes.add_argument("--local-changes", action="store_true",
                        help="count tracked changes, untracked paths and ignored entries per root")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
+        if args.flagged_changes:
+            rows = flagged_changes(args.C, args.select)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            else:
+                for row in rows:
+                    print(ascii(row["root"]), "flagged:", row["flagged"],
+                          "changed:", row["changed"], "skipped deletions:", row["skipped_deletions"])
+            return int(any(row["changed"] for row in rows))
         if args.operations:
             rows = operations(args.C, args.select)
             if args.json:

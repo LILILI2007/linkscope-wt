@@ -94,6 +94,60 @@ class Worktrees(unittest.TestCase):
         self.assertIsNone(self.cli("--operations", "--select", self.root, code=2))
         self.assertIsNone(self.cli("--operations", "--local-changes", code=2))
 
+    def test_hidden_edits_preserve_index(self):
+        root = str(self.b)
+        names = ["secret name", "same", "gone", "skip", "missing", "both"]
+        for name in names:
+            (self.b / name).write_bytes(b"base\n")
+        self.git("-C", root, "add", ".")
+        self.commit_detached(self.b)
+        self.git("-C", root, "update-index", "--assume-unchanged", *names[:3], "both")
+        self.git("-C", root, "update-index", "--skip-worktree", *names[3:])
+        for name in ("secret name", "skip", "both"):
+            (self.b / name).write_bytes(b"edit\n")
+        for name in ("gone", "missing"):
+            (self.b / name).unlink()
+        self.cli("--local-changes")
+        index = Path(subprocess.check_output(
+            ["git", "-C", root, "rev-parse", "--absolute-git-dir"]).decode().strip()) / "index"
+        before = index.read_bytes()
+        rows = self.cli("--flagged-changes", code=1, env=dict(os.environ, GIT_INDEX_FILE="wrong"))
+        self.assertEqual(rows[0]["flagged"], 0)
+        self.assertEqual(rows[1]["flagged"], 6)
+        self.assertEqual(rows[1]["changed"], 4)
+        self.assertEqual(rows[1]["skipped_deletions"], 1)
+        self.assertNotIn("secret name", str(rows))
+        self.assertEqual(index.read_bytes(), before)
+        self.cli("--flagged-changes", "--select", self.a)
+
+    def test_flagged_normalization_and_staging(self):
+        (self.a / ".gitattributes").write_bytes(b"sample text eol=crlf\n")
+        sample = self.a / "sample"
+        sample.write_bytes(b"staged\r\n")
+        self.git("-C", str(self.a), "add", ".")
+        self.git("-C", str(self.a), "update-index", "--assume-unchanged", "sample")
+        self.assertEqual(self.cli("--flagged-changes")[0]["changed"], 0)
+        sample.write_bytes(b"edited\r\n")
+        self.assertEqual(self.cli("--flagged-changes", code=1)[0]["changed"], 1)
+
+    def test_real_sparse_checkout(self):
+        for sub in ("keep", "omit"):
+            (self.b / sub).mkdir()
+            (self.b / sub / "item").write_bytes(b"data")
+        self.git("-C", str(self.b), "add", ".")
+        self.commit_detached(self.b)
+        self.git("-C", str(self.b), "sparse-checkout", "set", "--cone", "--sparse-index", "keep")
+        self.assertFalse((self.b / "omit" / "item").exists())
+        row = self.cli("--flagged-changes", "--select", self.b)[0]
+        self.assertEqual(row["skipped_deletions"], 1)
+        self.assertEqual(row["changed"], 0)
+
+    def test_flagged_gitlink(self):
+        oid = self.commit_detached(self.a)
+        self.git("-C", str(self.a), "update-index", "--add", "--cacheinfo", "160000", oid, "nested")
+        self.git("-C", str(self.a), "update-index", "--assume-unchanged", "nested")
+        self.assertIsNone(self.cli("--flagged-changes", code=2))
+
     def test_detached(self):
         self.assertEqual(self.cli("--detached-commits")["exposed_commits"], [])
         oid = self.commit_detached(self.b)
