@@ -47,18 +47,60 @@ def worktrees(repo):
     return list(registrations(repo))
 
 
-def local_changes(repo, selected):
+def selected_roots(repo, selected):
     roots = worktrees(repo)
     chosen = set(map(key, selected)) if selected else set(map(key, roots))
     if not chosen <= set(map(key, roots)):
         raise ValueError("--select must match a registered worktree root")
+    return [root for root in roots if key(root) in chosen]
+
+
+def metadata(root, env, option):
+    raw = subprocess.check_output(
+        ["git", "-C", root, "rev-parse", "--path-format=absolute", option],
+        env=env, stderr=subprocess.PIPE)
+    path = raw.removesuffix(b"\n")
+    return path.decode("utf8") if os.name == "nt" else os.fsdecode(path)
+
+
+def checked_roots(repo, selected, env):
+    common = metadata(repo, env, "--git-common-dir")
+    for root in selected_roots(repo, selected):
+        dot = os.path.join(root, ".git")
+        if not (os.path.isfile(dot) or os.path.isdir(dot)):
+            raise ValueError(f"Missing worktree metadata: {root}")
+        private = metadata(root, env, "--git-dir")
+        if not os.path.samefile(common, metadata(root, env, "--git-common-dir")):
+            raise ValueError(f"Different repository at registered path: {root}")
+        if os.path.samefile(private, common):
+            if not os.path.samefile(dot, common):
+                raise ValueError(f"Unexpected main Git directory: {root}")
+        else:
+            with open(os.path.join(private, "gitdir"), "rb") as stream:
+                raw = stream.read().removesuffix(b"\n")
+            link = raw.decode("utf8") if os.name == "nt" else os.fsdecode(raw)
+            if not os.path.samefile(dot, os.path.join(private, link)):
+                raise ValueError(f"Different worktree at registered path: {root}")
+        yield root, private
+
+
+OPERATION_MARKERS = ("BISECT_START", "CHERRY_PICK_HEAD", "MERGE_HEAD",
+                     "REBASE_HEAD", "REVERT_HEAD", "rebase-apply",
+                     "rebase-merge", "sequencer")
+
+
+def operations(repo, selected):
+    reports = []
+    for root, private in checked_roots(repo, selected, git_env()):
+        names = set(os.listdir(private))
+        reports.append(dict(root=root, markers=[m for m in OPERATION_MARKERS if m in names]))
+    return reports
+
+
+def local_changes(repo, selected):
     env = git_env()
     reports = []
-    for root in roots:
-        if key(root) not in chosen:
-            continue
-        if not os.path.isfile(os.path.join(root, ".git")) and not os.path.isdir(os.path.join(root, ".git")):
-            raise ValueError(f"Missing worktree metadata: {root}")
+    for root, _ in checked_roots(repo, selected, env):
         proc = subprocess.run(
             ["git", "-C", root, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
              "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
@@ -207,6 +249,8 @@ def main():
     parser.add_argument("--select", action="append", metavar="ROOT",
                         help="worktree root, repeat for a group (default all)")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--operations", action="store_true",
+                       help="list Git operation markers in each selected worktree")
     modes.add_argument("--list", action="store_true", help="list roots without scanning")
     modes.add_argument("--detached-commits", action="store_true",
                        help="find commits unique to selected detached heads, no file scan")
@@ -215,6 +259,14 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
+        if args.operations:
+            rows = operations(args.C, args.select)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            else:
+                for row in rows:
+                    print(ascii(row["root"]), ", ".join(row["markers"]) or "no markers")
+            return int(any(row["markers"] for row in rows))
         if args.local_changes:
             rows = local_changes(args.C, args.select)
             if args.json:

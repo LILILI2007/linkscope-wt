@@ -13,6 +13,33 @@ worktree's normal index. Temporary hook indexes, environment-supplied
 Git configuration overrides listed by that command and repositories
 requiring custom object directory variables are outside this mode of use.
 
+## Check for interrupted operations
+
+A worktree can have an empty porcelain status during a bisect or a
+rebase paused after a failed command. Before cleanup, run both checks
+separately and review any findings.
+
+```sh
+python linkscope.py -C /work/main --operations --json
+python linkscope.py -C /work/main --operations --select /work/topic
+```
+
+Each JSON row contains a root and a markers array. For example,
+`{"root": "/work/topic", "markers": ["BISECT_START"]}` identifies a
+possible bisect session. Inspect it with `git -C /work/topic status`.
+Exit 1 means at least one marker was found. Stale markers are possible.
+Exit 0 means none of these names appeared in the selected private Git
+directories: BISECT_START, CHERRY_PICK_HEAD, MERGE_HEAD, REBASE_HEAD,
+REVERT_HEAD, rebase-apply (including git am), rebase-merge and sequencer.
+This only examines directory entries. Other operations, concurrent
+changes and state stored elsewhere can escape detection.
+
+Both this mode and `--local-changes` require accessible, stable checkouts.
+They verify the common Git directory and linked worktree back-pointers
+and exit 2 on inspection errors. Use a standard .git directory for the
+main checkout. Missing worktrees and separate main Git directories
+require manual inspection. Always use trusted repositories.
+
 ## Check for local work
 
 ```sh

@@ -41,6 +41,59 @@ class Worktrees(unittest.TestCase):
         return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"],
                                        text=True).strip()
 
+    def test_bisect_clean_status(self):
+        self.git("-C", str(self.b), "bisect", "start")
+        self.cli("--local-changes")
+        env = dict(os.environ, GIT_DIR=str(self.a / ".git"), GIT_WORK_TREE=str(self.a))
+        rows = self.cli("--operations", code=1, env=env)
+        self.assertEqual([r["markers"] for r in rows], [[], ["BISECT_START"]])
+        self.cli("--operations", "--select", self.a)
+        self.git("-C", str(self.b), "bisect", "reset")
+        self.cli("--operations")
+
+    def test_rebase_paused_after_exec(self):
+        self.commit_detached(self.b)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("-C", str(self.b), "-c", "user.name=test",
+                     "-c", "user.email=test@example.invalid",
+                     "rebase", "--exec", "exit 1", "HEAD~")
+        self.cli("--local-changes", "--select", self.b)
+        row = self.cli("--operations", "--select", self.b, code=1)[0]
+        self.assertIn("rebase-merge", row["markers"])
+        self.git("-C", str(self.b), "rebase", "--abort")
+        self.cli("--operations")
+
+    def test_marker_names_only(self):
+        for name in ("MERGE_HEAD", "REVERT_HEAD", "CHERRY_PICK_HEAD"):
+            (self.a / ".git" / name).write_text("private message")
+        report = self.cli("--operations", "--select", self.a, code=1)
+        self.assertEqual(report[0]["markers"], ["CHERRY_PICK_HEAD", "MERGE_HEAD", "REVERT_HEAD"])
+        self.assertNotIn("private message", str(report))
+
+    def test_replaced_checkout(self):
+        self.b.rename(self.root / "moved")
+        self.git("init", "-q", str(self.b))
+        for mode in ("--operations", "--local-changes"):
+            self.assertIsNone(self.cli(mode, code=2))
+            self.cli(mode, "--select", self.a)
+
+    def test_redirected_gitfile(self):
+        third = self.root / "other"
+        self.add_tree(third)
+        for target in ((third / ".git").read_bytes(),
+                       ("gitdir: " + (self.a / ".git").as_posix() + "\n").encode()):
+            # Git for Windows marks the file hidden. Update it in place.
+            with (self.b / ".git").open("r+b") as stream:
+                stream.write(target)
+                stream.truncate()
+            self.assertIsNone(self.cli("--operations", "--select", self.b, code=2))
+
+    def test_missing_and_invalid(self):
+        self.b.rename(self.root / "missing")
+        self.assertIsNone(self.cli("--operations", code=2))
+        self.assertIsNone(self.cli("--operations", "--select", self.root, code=2))
+        self.assertIsNone(self.cli("--operations", "--local-changes", code=2))
+
     def test_detached(self):
         self.assertEqual(self.cli("--detached-commits")["exposed_commits"], [])
         oid = self.commit_detached(self.b)
