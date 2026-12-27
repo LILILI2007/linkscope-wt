@@ -12,10 +12,21 @@ def key(path):
     return os.path.normcase(os.path.abspath(path))
 
 
+def git_env():
+    # A hook's worktree and index can otherwise override git -C.
+    local = subprocess.check_output(["git", "rev-parse", "--local-env-vars"],
+                                    stderr=subprocess.PIPE).decode("ascii").splitlines()
+    env = os.environ.copy()
+    for name in local:
+        env.pop(name, None)
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1")
+    return env
+
+
 def registrations(repo):
     data = subprocess.check_output(
         ["git", "-C", repo, "worktree", "list", "--porcelain", "-z"],
-        stderr=subprocess.PIPE)
+        stderr=subprocess.PIPE, env=git_env())
     records = {}
     for block in data.split(b"\0\0"):
         fields = block.split(b"\0")
@@ -41,7 +52,7 @@ def local_changes(repo, selected):
     chosen = set(map(key, selected)) if selected else set(map(key, roots))
     if not chosen <= set(map(key, roots)):
         raise ValueError("--select must match a registered worktree root")
-    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
+    env = git_env()
     reports = []
     for root in roots:
         if key(root) not in chosen:
@@ -73,7 +84,7 @@ def detached_commits(repo, selected):
     chosen = set(map(key, selected)) if selected else roots
     if not chosen <= roots:
         raise ValueError("--select must match a registered worktree root")
-    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
+    env = git_env()
 
     def git(*args, data=b""):
         return subprocess.check_output(["git", "-C", repo, *args], input=data,

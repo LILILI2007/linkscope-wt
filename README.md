@@ -5,6 +5,14 @@ A package store can keep a link even when every worktree is selected.
 Linkscope counts each file identity once and shows where its links remain.
 It reads directory metadata and Git's worktree list, with no cleanup commands.
 
+Run from the intended repository or specify it with `-C`. Linkscope clears
+repository-local Git environment variables reported by
+`git rev-parse --local-env-vars` for its Git queries. This avoids scanning
+the caller's worktree repeatedly when invoked from a hook. It checks each
+worktree's normal index. Temporary hook indexes, environment-supplied
+Git configuration overrides listed by that command and repositories
+requiring custom object directory variables are outside this mode of use.
+
 ## Check for local work
 
 ```sh

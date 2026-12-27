@@ -28,9 +28,9 @@ class Worktrees(unittest.TestCase):
     def add_tree(self, path):
         self.git("-C", str(self.a), "worktree", "add", "-q", "--detach", str(path))
 
-    def cli(self, *args, code=0):
+    def cli(self, *args, code=0, env=None):
         result = subprocess.run([sys.executable, linkscope.__file__, "-C", str(self.a),
-                                 "--json", *map(str, args)], capture_output=True)
+                                 "--json", *map(str, args)], capture_output=True, env=env)
         self.assertEqual(result.returncode, code, result.stderr)
         return json.loads(result.stdout) if result.stdout else None
 
@@ -85,6 +85,26 @@ class Worktrees(unittest.TestCase):
         self.assertNotIn("private draft", str(result))
         self.assertEqual(self.cli("--local-changes", "--select", self.a)[0]["untracked"], 0)
         self.assertEqual(subprocess.check_output(["git", "-C", str(self.b), "status", "--porcelain"]), b"")
+
+    def test_hook_environment(self):
+        (self.b / "draft").write_text("local")
+        env = dict(os.environ, GIT_DIR=str(self.a / ".git"), GIT_WORK_TREE=str(self.a))
+        row = self.cli("--local-changes", "--select", self.b, code=1, env=env)[0]
+        self.assertEqual(row["untracked"], 1)
+
+    def test_foreign_repo_and_index(self):
+        foreign = self.root / "foreign"
+        self.git("init", "-q", str(foreign))
+        (self.b / "staged").write_text("local")
+        self.git("-C", str(self.b), "add", "staged")
+        oid = self.commit_detached(self.b)
+        (self.b / "staged").write_text("modified")
+        env = dict(os.environ, GIT_DIR=str(foreign / ".git"), GIT_WORK_TREE=str(foreign),
+                   GIT_INDEX_FILE=str(foreign / ".git" / "index"))
+        self.assertEqual(len(self.cli("--list", env=env)), 2)
+        self.assertEqual(self.cli("--detached-commits", code=1, env=env)["exposed_commits"], [oid])
+        row = self.cli("--local-changes", "--select", self.b, code=1, env=env)[0]
+        self.assertEqual((row["tracked"], row["untracked"]), (1, 0))
 
     def test_ignored_and_staged(self):
         (self.b / ".gitignore").write_bytes(b"cache/\n")
