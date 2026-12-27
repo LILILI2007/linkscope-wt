@@ -75,6 +75,30 @@ class Worktrees(unittest.TestCase):
         self.git("clone", "-q", "--depth=1", self.a.as_uri(), str(dest))
         self.assertIsNone(self.cli("-C", dest, "--detached-commits", code=2))
 
+    def test_hidden_untracked(self):
+        self.git("-C", str(self.a), "config", "status.showUntrackedFiles", "no")
+        (self.b / "private draft").write_text("mock")
+        default = subprocess.check_output(["git", "-C", str(self.b), "status", "--porcelain"])
+        self.assertEqual(default, b"")
+        result = self.cli("--local-changes", "--select", self.b, code=1)
+        self.assertEqual(result[0]["untracked"], 1)
+        self.assertNotIn("private draft", str(result))
+        self.assertEqual(self.cli("--local-changes", "--select", self.a)[0]["untracked"], 0)
+        self.assertEqual(subprocess.check_output(["git", "-C", str(self.b), "status", "--porcelain"]), b"")
+
+    def test_ignored_and_staged(self):
+        (self.b / ".gitignore").write_bytes(b"cache/\n")
+        self.git("-C", str(self.b), "add", ".gitignore")
+        (self.b / "cache").mkdir()
+        for name in ("first", "second"):
+            (self.b / "cache" / name).write_bytes(b"example")
+        row = self.cli("--local-changes", "--select", self.b, code=1)[0]
+        self.assertEqual((row["tracked"], row["untracked"], row["ignored"]), (1, 0, 1))
+
+    def test_missing_local(self):
+        self.b.rename(self.root / "moved")
+        self.assertIsNone(self.cli("--local-changes", code=2))
+
     def test_link_groups(self):
         for name, n in [("internal", 2), ("shared", 3), ("cache", 5), ("both", 7)]:
             (self.a / name).write_bytes(b"x" * n)

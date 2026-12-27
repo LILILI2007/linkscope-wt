@@ -5,6 +5,29 @@ A package store can keep a link even when every worktree is selected.
 Linkscope counts each file identity once and shows where its links remain.
 It reads directory metadata and Git's worktree list, with no cleanup commands.
 
+## Check for local work
+
+```sh
+python linkscope.py -C /work/main --local-changes --json
+python linkscope.py -C /work/main --local-changes --select /work/topic
+```
+
+This mode requests all untracked paths even when status.showUntrackedFiles
+is set to no. It counts Git status entries for tracked changes (including
+staged changes), untracked paths and ignored matches in each selected
+worktree. It disables rename detection, so a rename can count twice.
+An ignored directory can count as one entry. Results include root paths
+but omit individual filenames. Git errors may include paths.
+
+Exit 1 means at least one entry, including ignored build caches. Exit 2
+indicates an error, including Git status warnings on stderr. To review individual names locally, run
+`git status --porcelain=v1 --untracked-files=all --ignored=matching --no-renames --ignore-submodules=none`
+in the relevant worktree. Check nested repositories separately.
+Exit 0 only covers visible Git status entries. Index flags such as
+assume-unchanged can hide edits. This mode requests no optional Git locks
+and does not change persistent Git configuration. Git status can invoke
+configured filters. Use only trusted repositories.
+
 ## Before retiring detached worktrees
 
 Use this separate read-only mode to check a group for commits that

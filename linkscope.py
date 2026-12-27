@@ -36,6 +36,37 @@ def worktrees(repo):
     return list(registrations(repo))
 
 
+def local_changes(repo, selected):
+    roots = worktrees(repo)
+    chosen = set(map(key, selected)) if selected else set(map(key, roots))
+    if not chosen <= set(map(key, roots)):
+        raise ValueError("--select must match a registered worktree root")
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
+    reports = []
+    for root in roots:
+        if key(root) not in chosen:
+            continue
+        if not os.path.isfile(os.path.join(root, ".git")) and not os.path.isdir(os.path.join(root, ".git")):
+            raise ValueError(f"Missing worktree metadata: {root}")
+        proc = subprocess.run(
+            ["git", "-C", root, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+             "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
+             "--ignored=matching", "--ignore-submodules=none"], env=env, capture_output=True,
+            check=True)
+        if proc.stderr:
+            raise ValueError("Git status emitted diagnostics: " + os.fsdecode(proc.stderr))
+        counts = dict(tracked=0, untracked=0, ignored=0)
+        for row in proc.stdout.split(b"\0"):
+            if not row:
+                continue
+            if len(row) < 4 or row[2:3] != b" ":
+                raise ValueError("Unexpected Git status record")
+            category = {b"??": "untracked", b"!!": "ignored"}.get(row[:2], "tracked")
+            counts[category] += 1
+        reports.append(dict(root=root, **counts))
+    return reports
+
+
 def detached_commits(repo, selected):
     records = registrations(repo)
     roots = set(map(key, records))
@@ -168,9 +199,20 @@ def main():
     modes.add_argument("--list", action="store_true", help="list roots without scanning")
     modes.add_argument("--detached-commits", action="store_true",
                        help="find commits unique to selected detached heads, no file scan")
+    modes.add_argument("--local-changes", action="store_true",
+                       help="count tracked changes, untracked paths and ignored entries per root")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
+        if args.local_changes:
+            rows = local_changes(args.C, args.select)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            else:
+                for row in rows:
+                    print(ascii(row["root"]), "tracked:", row["tracked"],
+                          "untracked:", row["untracked"], "ignored:", row["ignored"])
+            return int(any(r["tracked"] or r["untracked"] or r["ignored"] for r in rows))
         if args.detached_commits:
             report = detached_commits(args.C, args.select)
             if args.json:
