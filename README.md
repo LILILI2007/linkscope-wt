@@ -5,6 +5,33 @@ A package store can keep a link even when every worktree is selected.
 Linkscope counts each file identity once and shows where its links remain.
 It reads directory metadata and Git's worktree list, with no cleanup commands.
 
+## Before retiring detached worktrees
+
+Use this separate read-only mode to check a group for commits that
+would lose their last visible worktree reference. It does not scan files.
+
+```sh
+python linkscope.py -C /work/main --detached-commits --select /work/a --select /work/b
+python linkscope.py -C /work/main --detached-commits --json
+```
+
+Use the paths from --list. Omit --select to consider all detached heads.
+For example, two detached worktrees at the same unnamed commit protect
+each other if considered separately. Selecting both reports it once.
+
+JSON lists selected detached_heads by root and exposed_commits as full
+object IDs. The latter are reachable from the selected detached heads,
+excluding history reachable from remaining worktree heads, local branches,
+tags and locally known remote-tracking branches. Exit 1 means exposed
+commits, 0 means none and 2 indicates an error. Requires full history.
+
+Inspect the commits with `git show <id>`. To keep a tip, create a new
+branch with `git branch keep-topic <id>` and check again. This mode does
+not query a server. Remote-tracking refs can be stale. Reflogs, stashes
+and custom refs are outside this model. A finding does not imply immediate
+object deletion. A clean result says nothing about uncommitted files.
+Check each worktree's status separately. Avoid concurrent ref changes.
+
 ## Quick start
 
 Extract the source ZIP from Releases. Copy linkscope.py anywhere with Python

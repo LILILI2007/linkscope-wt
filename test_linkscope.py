@@ -34,6 +34,47 @@ class Worktrees(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stderr)
         return json.loads(result.stdout) if result.stdout else None
 
+    def commit_detached(self, root):
+        self.git("-C", str(root), "-c", "user.name=test", "-c",
+                 "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+                 "commit", "-qm", "local", "--allow-empty")
+        return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"],
+                                       text=True).strip()
+
+    def test_detached(self):
+        self.assertEqual(self.cli("--detached-commits")["exposed_commits"], [])
+        oid = self.commit_detached(self.b)
+        self.assertEqual(self.cli("--detached-commits", code=1)["exposed_commits"], [oid])
+        self.git("-C", str(self.a), "tag", "saved", oid)
+        self.assertEqual(self.cli("--detached-commits")["exposed_commits"], [])
+
+    def test_joint_selection(self):
+        oid = self.commit_detached(self.b)
+        third = self.root / "third"
+        self.git("-C", str(self.a), "worktree", "add", "-q", "--detach", str(third), oid)
+        args = ["--detached-commits", "--select", self.b]
+        self.assertEqual(self.cli(*args)["exposed_commits"], [])
+        self.assertEqual(self.cli(*args, "--select", third, code=1)["exposed_commits"], [oid])
+        child = self.commit_detached(third)
+        self.assertEqual(self.cli(*args)["exposed_commits"], [])
+        self.assertEqual(self.cli("--detached-commits", "--select", third, code=1)["exposed_commits"],
+                         [child])
+        self.assertEqual(set(self.cli("--detached-commits", code=1)["exposed_commits"]), {oid, child})
+
+    def test_detached_arguments(self):
+        self.assertIsNone(self.cli("--detached-commits", "--select", self.root, code=2))
+        self.assertIsNone(self.cli("--detached-commits", "--list", code=2))
+
+    def test_remote_tracking(self):
+        oid = self.commit_detached(self.b)
+        self.git("-C", str(self.a), "update-ref", "refs/remotes/demo/topic", oid)
+        self.assertEqual(self.cli("--detached-commits")["exposed_commits"], [])
+
+    def test_shallow(self):
+        dest = self.root / "shallow"
+        self.git("clone", "-q", "--depth=1", self.a.as_uri(), str(dest))
+        self.assertIsNone(self.cli("-C", dest, "--detached-commits", code=2))
+
     def test_link_groups(self):
         for name, n in [("internal", 2), ("shared", 3), ("cache", 5), ("both", 7)]:
             (self.a / name).write_bytes(b"x" * n)

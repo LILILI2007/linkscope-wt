@@ -12,20 +12,63 @@ def key(path):
     return os.path.normcase(os.path.abspath(path))
 
 
-def worktrees(repo):
+def registrations(repo):
     data = subprocess.check_output(
         ["git", "-C", repo, "worktree", "list", "--porcelain", "-z"],
         stderr=subprocess.PIPE)
-    roots = []
+    records = {}
     for block in data.split(b"\0\0"):
         fields = block.split(b"\0")
         if b"bare" in fields or not fields[0].startswith(b"worktree "):
             continue
         raw = fields[0][9:]
-        roots.append(raw.decode("utf8") if os.name == "nt" else os.fsdecode(raw))
-    if not roots or len(set(map(key, roots))) != len(roots):
+        root = raw.decode("utf8") if os.name == "nt" else os.fsdecode(raw)
+        head = next((field[5:] for field in fields if field.startswith(b"HEAD ")), None)
+        if root in records:
+            raise ValueError("Duplicate worktree")
+        records[root] = (head, b"detached" in fields)
+    if not records or len(set(map(key, records))) != len(records):
         raise ValueError("No working trees or ambiguous paths")
-    return roots
+    return records
+
+
+def worktrees(repo):
+    return list(registrations(repo))
+
+
+def detached_commits(repo, selected):
+    records = registrations(repo)
+    roots = set(map(key, records))
+    chosen = set(map(key, selected)) if selected else roots
+    if not chosen <= roots:
+        raise ValueError("--select must match a registered worktree root")
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
+
+    def git(*args, data=b""):
+        return subprocess.check_output(["git", "-C", repo, *args], input=data,
+                                       stderr=subprocess.PIPE, env=env).strip()
+
+    if git("rev-parse", "--is-shallow-repository") != b"false":
+        raise ValueError("Commit checks require full history")
+    tips, keep = {}, set()
+    for root, (head, detached) in records.items():
+        if not head or len(head) not in (40, 64) or head.strip(b"0123456789abcdef"):
+            raise ValueError("Invalid worktree HEAD")
+        if not head.strip(b"0"):
+            if detached:
+                raise ValueError("Missing detached HEAD")
+            continue
+        if key(root) in chosen and detached:
+            tips[root] = head.decode("ascii")
+        else:
+            keep.add(b"^" + head)
+    commits = []
+    if tips:
+        revisions = {oid.encode("ascii") for oid in tips.values()} | keep
+        result = git("rev-list", "--not", "--branches", "--remotes", "--tags", "--stdin",
+                     data=b"\n".join(sorted(revisions)) + b"\n")
+        commits = result.decode("ascii").splitlines()
+    return dict(detached_heads=tips, exposed_commits=commits)
 
 
 def indirect(info):
@@ -121,10 +164,24 @@ def main():
     parser.add_argument("-C", default=".", help="repository directory")
     parser.add_argument("--select", action="append", metavar="ROOT",
                         help="worktree root, repeat for a group (default all)")
-    parser.add_argument("--list", action="store_true", help="list roots without scanning")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--list", action="store_true", help="list roots without scanning")
+    modes.add_argument("--detached-commits", action="store_true",
+                       help="find commits unique to selected detached heads, no file scan")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
+        if args.detached_commits:
+            report = detached_commits(args.C, args.select)
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                for root, oid in report["detached_heads"].items():
+                    print("Detached:", ascii(root), oid)
+                for oid in report["exposed_commits"]:
+                    print("Exposed:", oid)
+                print("Exposed commits:", len(report["exposed_commits"]))
+            return int(bool(report["exposed_commits"]))
         roots = worktrees(args.C)
         if args.list:
             print(json.dumps(roots) if args.json else "\n".join(map(repr, roots)))
