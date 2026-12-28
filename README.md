@@ -91,6 +91,40 @@ assume-unchanged can hide edits. This mode requests no optional Git locks
 and does not change persistent Git configuration. Git status can invoke
 configured filters. Use only trusted repositories.
 
+## Check submodules in each worktree
+
+An ignored file inside a submodule can be absent from the parent
+status even with `--ignored --ignore-submodules=none`. A matching
+commit in `git submodule status` also tells you little about local files.
+Run this alongside `--local-changes` before archiving a checkout.
+
+```sh
+python linkscope.py -C /work/main --submodules --json
+python linkscope.py -C /work/main --submodules --select /work/topic
+```
+
+Each root has a modules list. The path is relative to that root.
+The scanner follows gitlinks in the index recursively, without running
+submodule init or update. A missing directory or absent .git entry
+gives **no-checkout**. This can be intentional, for example in a sparse
+checkout. Inspect the directory separately for any remaining files.
+Only initialized checkouts can reveal deeper modules.
+
+**match** and **different-head** compare the child HEAD with the commit
+in its immediate parent's index. Independently, tracked, untracked and
+ignored count status entries inside the child. For example,
+`deps/child match tracked=0 untracked=0 ignored=1` calls for inspecting
+`git -C deps/child status --short --ignored --untracked-files=all`.
+Nested modules are checked separately using `--ignore-submodules=dirty`
+for each status query. Changed gitlinks can also affect parent counts.
+
+Exit 1 indicates a missing checkout, a different commit or nonzero
+counts. Exit 2 indicates an inspection error such as a conflicted
+gitlink or a detected symlink in a module path. Exit 0 includes the
+case of no indexed gitlinks. Ordinary nested repositories, hidden
+index edits, removed gitlinks and unpushed history need separate review.
+Use stable trusted checkouts, including their Git metadata and filters.
+
 ## Check edits hidden by index flags
 
 Use this alongside `--local-changes` if you have ever asked Git to

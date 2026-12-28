@@ -152,27 +152,97 @@ def flagged_changes(repo, selected):
     return reports
 
 
+def status_counts(root, env, ignore="none"):
+    proc = subprocess.run(
+        ["git", "-C", root, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+         "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
+         "--ignored=matching", f"--ignore-submodules={ignore}"], env=env, capture_output=True,
+        check=True)
+    if proc.stderr:
+        raise ValueError("Git status emitted diagnostics: " + os.fsdecode(proc.stderr))
+    counts = dict(tracked=0, untracked=0, ignored=0)
+    for row in proc.stdout.split(b"\0"):
+        if not row:
+            continue
+        if len(row) < 4 or row[2:3] != b" ":
+            raise ValueError("Unexpected Git status record")
+        category = {b"??": "untracked", b"!!": "ignored"}.get(row[:2], "tracked")
+        counts[category] += 1
+    return counts
+
+
 def local_changes(repo, selected):
     env = git_env()
-    reports = []
+    return [dict(root=root, **status_counts(root, env))
+            for root, _ in checked_roots(repo, selected, env)]
+
+
+def indexed_modules(parent, env):
+    proc = subprocess.run(["git", "-C", parent, "ls-files", "--stage", "-z"],
+                          env=env, capture_output=True, check=True)
+    if proc.stderr:
+        raise ValueError(os.fsdecode(proc.stderr))
+    for entry in proc.stdout.split(b"\0"):
+        if not entry.startswith(b"160000 "):
+            continue
+        header, raw = entry.split(b"\t", 1)
+        _, expected, stage = header.split()
+        if stage != b"0":
+            raise ValueError("Unmerged submodule in index")
+        name = raw.decode("utf8") if os.name == "nt" else os.fsdecode(raw)
+        parts = name.split("/")
+        if any(part in ("", ".", "..") or os.path.splitdrive(part)[0]
+               or os.sep in part for part in parts):
+            raise ValueError("Unexpected gitlink path")
+        yield parts, expected
+
+
+def checkout_present(parent, parts):
+    path = parent
+    try:
+        for part in parts:
+            path = os.path.join(path, part)
+            info = os.lstat(path)
+            if indirect(info) or not stat.S_ISDIR(info.st_mode):
+                raise ValueError(f"Expected a plain submodule directory: {path}")
+        dot = os.lstat(os.path.join(path, ".git"))
+    except FileNotFoundError:
+        return False
+    if indirect(dot) or not (stat.S_ISDIR(dot.st_mode) or stat.S_ISREG(dot.st_mode)):
+        raise ValueError(f"Unsupported submodule metadata: {path}")
+    return True
+
+
+def submodules(repo, selected):
+    env = git_env()
+    rows = []
     for root, _ in checked_roots(repo, selected, env):
-        proc = subprocess.run(
-            ["git", "-C", root, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
-             "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
-             "--ignored=matching", "--ignore-submodules=none"], env=env, capture_output=True,
-            check=True)
-        if proc.stderr:
-            raise ValueError("Git status emitted diagnostics: " + os.fsdecode(proc.stderr))
-        counts = dict(tracked=0, untracked=0, ignored=0)
-        for row in proc.stdout.split(b"\0"):
-            if not row:
-                continue
-            if len(row) < 4 or row[2:3] != b" ":
-                raise ValueError("Unexpected Git status record")
-            category = {b"??": "untracked", b"!!": "ignored"}.get(row[:2], "tracked")
-            counts[category] += 1
-        reports.append(dict(root=root, **counts))
-    return reports
+        pending = [root]
+        modules = []
+        visited = set()
+        while pending:
+            parent = pending.pop()
+            for parts, expected in indexed_modules(parent, env):
+                child = os.path.join(parent, *parts)
+                row = dict(path=os.path.relpath(child, root), state="no-checkout")
+                modules.append(row)
+                if not checkout_present(parent, parts):
+                    continue
+                if not os.path.samefile(child, metadata(child, env, "--show-toplevel")):
+                    raise ValueError(f"Wrong submodule worktree: {child}")
+                info = os.stat(child)
+                identity = info.st_dev, info.st_ino
+                if not info.st_ino or identity in visited:
+                    raise ValueError(f"Ambiguous submodule directory: {child}")
+                visited.add(identity)
+                head = subprocess.check_output(
+                    ["git", "-C", child, "rev-parse", "--verify", "HEAD"],
+                    env=env, stderr=subprocess.PIPE).strip()
+                row.update(status_counts(child, env, "dirty"))
+                row["state"] = "match" if head == expected else "different-head"
+                pending.append(child)
+        rows.append(dict(root=root, modules=sorted(modules, key=lambda m: m["path"])))
+    return rows
 
 
 def detached_commits(repo, selected):
@@ -325,6 +395,8 @@ def main():
     parser.add_argument("--select", action="append", metavar="ROOT",
                         help="worktree root, repeat for a group (default all)")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--submodules", action="store_true",
+                       help="inspect indexed submodule checkouts and local changes recursively")
     modes.add_argument("--link-paths", action="store_true",
                        help="locate symlinks and reparse points including ignored entries")
     modes.add_argument("--operations", action="store_true",
@@ -339,6 +411,18 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
+        if args.submodules:
+            rows = submodules(args.C, args.select)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            else:
+                for row in rows:
+                    print(ascii(row["root"]), "submodules:", len(row["modules"]))
+                    for m in row["modules"]:
+                        print(" ", ascii(m["path"]), m["state"],
+                              *(f"{k}={m[k]}" for k in ("tracked", "untracked", "ignored") if k in m))
+            return int(any(m["state"] != "match" or m["tracked"] or m["untracked"] or m["ignored"]
+                           for row in rows for m in row["modules"]))
         if args.link_paths:
             rows = link_paths(args.C, args.select)
             if args.json:

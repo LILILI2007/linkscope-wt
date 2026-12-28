@@ -190,6 +190,68 @@ class Worktrees(unittest.TestCase):
         self.assertEqual(row["skipped_deletions"], 1)
         self.assertEqual(row["changed"], 0)
 
+    def make_module(self, parent, name):
+        child = parent / name
+        self.git("init", "-q", str(child))
+        (child / ".gitignore").write_text("local.txt\n")
+        self.git("-C", str(child), "add", ".gitignore")
+        oid = self.commit_detached(child)
+        self.git("-C", str(parent), "update-index", "--add", "--cacheinfo",
+                 "160000", oid, name)
+        return child
+
+    def test_module_counts(self):
+        child = self.make_module(self.b, "child 中文")
+        self.cli("--submodules")
+        self.git("-C", str(child), "config", "status.showUntrackedFiles", "no")
+        (child / "local.txt").write_text("ignored")
+        (child / "other").write_text("untracked")
+        (child / ".gitignore").write_text("local.txt\ncache/\n")
+        rows = self.cli("--submodules", code=1)
+        self.assertEqual(rows[0]["modules"], [])
+        self.assertEqual(rows[1]["modules"], [
+            dict(path=child.name, state="match", ignored=1, tracked=1, untracked=1)])
+        self.cli("--submodules", "--select", self.a)
+
+    def test_nested_module_ignored(self):
+        child = self.make_module(self.b, "dep")
+        nested = self.make_module(child, "nested")
+        oid = self.commit_detached(child)
+        self.git("-C", str(self.b), "update-index", "--cacheinfo", "160000", oid, "dep")
+        self.cli("--submodules")
+        (nested / "local.txt").write_text("ignored")
+        modules = self.cli("--submodules", "--select", self.b, code=1)[0]["modules"]
+        self.assertEqual([(m["path"], m["ignored"]) for m in modules],
+                         [("dep", 0), (str(Path("dep") / "nested"), 1)])
+
+    def test_module_commit_mismatch(self):
+        self.commit_detached(self.make_module(self.b, "dep"))
+        rows = self.cli("--submodules", code=1)
+        self.assertEqual(rows[1]["modules"][0]["state"], "different-head")
+
+    def test_module_missing_metadata(self):
+        oid = self.commit_detached(self.a)
+        self.git("-C", str(self.b), "update-index", "--add", "--cacheinfo",
+                 "160000", oid, "dep")
+        for exists in (False, True):
+            if exists:
+                (self.b / "dep").mkdir()
+            rows = self.cli("--submodules", code=1)
+            self.assertEqual(rows[1]["modules"], [dict(path="dep", state="no-checkout")])
+
+    def test_module_indirect_parent(self):
+        oid = self.commit_detached(self.a)
+        self.git("-C", str(self.b), "update-index", "--add", "--cacheinfo",
+                 "160000", oid, "deps/child")
+        self.directory_link(self.b / "deps", self.a)
+        self.cli("--submodules", code=2)
+
+    def test_module_broken_gitfile(self):
+        child = self.make_module(self.b, "dep")
+        (child / ".git").rename(child / "old")
+        (child / ".git").write_text("gitdir: missing\n")
+        self.cli("--submodules", code=2)
+
     def test_flagged_gitlink(self):
         oid = self.commit_detached(self.a)
         self.git("-C", str(self.a), "update-index", "--add", "--cacheinfo", "160000", oid, "nested")
