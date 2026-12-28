@@ -41,6 +41,54 @@ class Worktrees(unittest.TestCase):
         return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"],
                                        text=True).strip()
 
+    def directory_link(self, path, target):
+        if os.name == "nt":
+            subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                            "$ErrorActionPreference='Stop'; New-Item -ItemType Junction "
+                            "-Path $env:TEST_LINK -Target $env:TEST_TARGET | Out-Null"],
+                           env=dict(os.environ, TEST_LINK=str(path), TEST_TARGET=str(target)),
+                           capture_output=True, check=True)
+            self.addCleanup(path.rmdir)
+            return "mount-point"
+        path.symlink_to(target, target_is_directory=True)
+        self.addCleanup(path.unlink)
+        return "symlink"
+
+    def test_ignored_link_stops_before_target(self):
+        external = self.root / "outside"
+        external.mkdir()
+        self.directory_link(external / "deeper", self.a)
+        (self.b / ".gitignore").write_text("cache/\\n")
+        cache = self.b / "cache"
+        cache.mkdir()
+        kind = self.directory_link(cache / "shared", external)
+        rows = self.cli("--link-paths", code=1)
+        self.assertEqual(rows[0]["links"], [])
+        self.assertEqual(rows[1]["links"], [
+            dict(path=str(Path("cache") / "shared"), kind=kind)])
+        self.cli("--link-paths", "--select", self.a)
+
+    def test_link_in_nested_worktree_once(self):
+        nested = self.a / "nested"
+        self.add_tree(nested)
+        self.directory_link(nested / "back", self.a)
+        self.cli("--link-paths", "--select", self.a)
+        rows = self.cli("--link-paths", code=1)
+        self.assertEqual([x["path"] for row in rows for x in row["links"]], ["back"])
+
+    def test_hard_links_are_regular_files(self):
+        source = self.a / "data"
+        source.write_bytes(b"x")
+        os.link(source, self.b / "copy")
+        self.cli("--link-paths")
+
+    def test_missing_checkout_fails_link_scan(self):
+        self.b.rename(self.root / "moved")
+        self.cli("--link-paths", code=2)
+
+    def test_link_modes_exclusive(self):
+        self.cli("--link-paths", "--operations", code=2)
+
     def test_bisect_clean_status(self):
         self.git("-C", str(self.b), "bisect", "start")
         self.cli("--local-changes")

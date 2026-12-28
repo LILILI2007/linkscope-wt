@@ -13,6 +13,34 @@ worktree's normal index. Temporary hook indexes, environment-supplied
 Git configuration overrides listed by that command and repositories
 requiring custom object directory variables are outside this mode of use.
 
+## Locate links before archiving a worktree
+
+Extract the release ZIP and run from that directory with Python 3.9+
+and Git supporting `git worktree list --porcelain -z` on PATH.
+
+```sh
+python linkscope.py -C /work/main --link-paths --select /work/topic
+python linkscope.py -C /work/main --link-paths --json
+```
+
+A cache or dependency folder can point outside the checkout. Before
+using an archive or cleanup tool, review the paths and check how that
+tool treats links. See [Codex #34702](https://github.com/openai/codex/issues/34702).
+
+The report includes ignored entries. Each JSON row gives a root and a
+links list with relative path and kind. On Windows, mount-point includes
+directory junctions and volume mount points. Other kinds are symlink
+and reparse-point. Hard links count as regular files here. The scanner
+stops at detected links and does not print their targets. Review root
+and file names before sharing output.
+
+Exit 1 means links were found, 0 means none detected and 2 means an
+inspection or argument error. Use stable, trusted checkouts and Git
+metadata. The scan skips .git and handles nested registered roots
+separately. Ordinary mounts may be crossed. Filesystem changes during
+the scan and platform-specific reparse behavior can hide links.
+This cannot certify that deletion is safe.
+
 ## Check for interrupted operations
 
 A worktree can have an empty porcelain status during a bisect or a
@@ -178,5 +206,6 @@ can all change actual storage. Equal content on distinct inodes counts twice.
   failure. Never infer that a worktree is safe to remove from these figures.
 
 Run `python -m unittest -v` from the source directory. Tests create temporary
-Git worktrees and require hard-link support. Verified on Windows with
+Git worktrees and require hard-link support. Link tests use PowerShell
+and junctions on Windows or directory symlinks elsewhere. Verified on Windows with
 Python 3.9.13 and Git 2.54.0. MIT license.

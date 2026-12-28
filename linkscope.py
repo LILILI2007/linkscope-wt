@@ -215,7 +215,7 @@ def indirect(info):
         getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def files(root, boundaries, skipped, errors, visited):
+def files(root, boundaries, skipped, errors, visited, links=None):
     pending = [root]
     while pending:
         folder = pending.pop()
@@ -241,6 +241,13 @@ def files(root, boundaries, skipped, errors, visited):
                         continue
                     if indirect(info):
                         skipped["links_or_reparse_points"] += 1
+                        if links is not None:
+                            kind = "reparse-point"
+                            if stat.S_ISLNK(info.st_mode):
+                                kind = "symlink"
+                            elif getattr(info, "st_reparse_tag", None) == 0xA0000003:
+                                kind = "mount-point"
+                            links.append(dict(path=os.path.relpath(item.path, root), kind=kind))
                     elif stat.S_ISDIR(info.st_mode):
                         if key(item.path) not in boundaries:
                             pending.append(item.path)
@@ -250,6 +257,20 @@ def files(root, boundaries, skipped, errors, visited):
                         skipped["special"] += 1
         except OSError as exc:
             errors.append(str(exc))
+
+
+def link_paths(repo, selected):
+    boundaries = set(map(key, worktrees(repo)))
+    visited = set()
+    rows = []
+    for root, _ in checked_roots(repo, selected, git_env()):
+        links, errors = [], []
+        for _ in files(root, boundaries, Counter(), errors, visited, links):
+            pass
+        if errors:
+            raise ValueError(errors[0])
+        rows.append(dict(root=root, links=sorted(links, key=lambda link: link["path"])))
+    return rows
 
 
 def scan(roots, selected):
@@ -304,6 +325,8 @@ def main():
     parser.add_argument("--select", action="append", metavar="ROOT",
                         help="worktree root, repeat for a group (default all)")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--link-paths", action="store_true",
+                       help="locate symlinks and reparse points including ignored entries")
     modes.add_argument("--operations", action="store_true",
                        help="list Git operation markers in each selected worktree")
     modes.add_argument("--list", action="store_true", help="list roots without scanning")
@@ -316,6 +339,16 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
+        if args.link_paths:
+            rows = link_paths(args.C, args.select)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            else:
+                for row in rows:
+                    print(ascii(row["root"]), "links:", len(row["links"]))
+                    for link in row["links"]:
+                        print(" ", link["kind"], ascii(link["path"]))
+            return int(any(row["links"] for row in rows))
         if args.flagged_changes:
             rows = flagged_changes(args.C, args.select)
             if args.json:
