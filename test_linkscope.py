@@ -54,6 +54,62 @@ class Worktrees(unittest.TestCase):
         self.addCleanup(path.unlink)
         return "symlink"
 
+    def test_verify_ignored_copy(self):
+        name = "AGENTS.override.md"
+        data = b"private-test" * 20000
+        for root in (self.a, self.b):
+            (root / ".gitignore").write_text(name)
+        (self.a / name).write_bytes(data)
+        args = ["--select", self.b, "--verify-copy", name]
+        self.assertEqual(self.cli(*args, code=1)[0]["copies"], [dict(path=name, state="missing")])
+        (self.b / name).write_bytes(data[:-1] + b"X")
+        self.assertEqual(self.cli(*args, code=1)[0]["copies"][0]["state"], "different")
+        (self.b / name).write_bytes(data)
+        self.assertEqual(self.cli(*args)[0]["copies"], [dict(path=name, state="match")])
+
+    def test_verify_shared(self):
+        (self.a / "local").write_bytes(b"shared")
+        os.link(self.a / "local", self.b / "local")
+        args = ["--select", self.b, "--verify-copy", "local"]
+        self.assertEqual(self.cli(*args, code=1)[0]["copies"][0]["state"], "shared")
+        (self.b / "local").unlink()
+        (self.b / "local").write_bytes(b"shared")
+        os.link(self.b / "local", self.root / "outside")
+        self.assertEqual(self.cli(*args, code=1)[0]["copies"][0]["state"], "shared")
+
+    def test_verify_junction(self):
+        (self.a / "config").mkdir()
+        (self.a / "config" / "local").write_bytes(b"private")
+        self.directory_link(self.b / "config", self.a / "config")
+        rows = self.cli("--verify-copy", "config/local", "--select", self.b, code=1)
+        self.assertEqual(rows[0]["copies"][0]["state"], "link")
+
+    def test_verify_nested(self):
+        for root in (self.a, self.b):
+            (root / "dir").mkdir()
+            (root / "dir" / "x").touch()
+        (self.b / "dir" / ".git").touch()
+        (self.a / "another").touch()
+        (self.b / "another").mkdir()
+        rows = self.cli("--verify-copy", "dir/x", "--verify-copy", "another",
+                        "--select", self.b, code=1)
+        self.assertEqual([i["state"] for i in rows[0]["copies"]], ["nested", "not-regular"])
+
+    def test_verify_selection(self):
+        (self.a / "file").touch()
+        self.cli("--verify-copy", "file", code=2)
+        self.cli("--verify-copy", "file", "--select", self.a, code=2)
+        for name in ("absent", ".git/config", "../main/file", "C:/file", "x\\y", "/file"):
+            self.cli("--verify-copy", name, "--select", self.b, code=2)
+
+    def test_verify_multiple(self):
+        other = self.root / "other"
+        self.add_tree(other)
+        for root in (self.a, self.b):
+            (root / "file").touch()
+        rows = self.cli("--verify-copy", "file", "--select", self.b, "--select", other, code=1)
+        self.assertEqual(sorted(r["copies"][0]["state"] for r in rows), ["match", "missing"])
+
     def test_ignored_link_stops_before_target(self):
         external = self.root / "outside"
         external.mkdir()

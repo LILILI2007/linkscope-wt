@@ -495,12 +495,87 @@ def scan(roots, selected):
                 bytes_by_link_scope=sizes, skipped=dict(skipped), errors=sorted(errors))
 
 
+def copy_path(root, name):
+    parts = name.split("/")
+    if ("\\" in name or ":" in name or any(
+            p in ("", ".", "..") or p.lower() == ".git" or p.endswith((" ", "."))
+            for p in parts)):
+        raise ValueError("Expected a relative file path outside Git metadata")
+    path = root
+    for i, part in enumerate(parts):
+        path = os.path.join(path, part)
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return "missing", None
+        if indirect(info):
+            return "link", None
+        if i < len(parts) - 1:
+            if not stat.S_ISDIR(info.st_mode):
+                return "not-regular", None
+            if os.path.lexists(os.path.join(path, ".git")):
+                return "nested", None
+    if not stat.S_ISREG(info.st_mode):
+        return "not-regular", None
+    return "regular", info
+
+
+def same_bytes(left, right):
+    with open(left, "rb") as a, open(right, "rb") as b:
+        while True:
+            block = a.read(131072)
+            if block != b.read(131072):
+                return False
+            if not block:
+                return True
+
+
+def verify_copies(repo, selected, names):
+    if not selected:
+        raise ValueError("--verify-copy needs at least one --select destination")
+    env = git_env()
+    source = metadata(repo, env, "--show-toplevel")
+    if key(source) in map(key, selected):
+        raise ValueError("Select a different destination worktree")
+    roots = [root for root, _ in checked_roots(repo, [source, *selected], env)]
+    if any(indirect(os.lstat(root)) for root in roots):
+        raise ValueError("Expected ordinary worktree directories")
+    originals = {}
+    for name in dict.fromkeys(names):
+        state, info = copy_path(source, name)
+        if state != "regular":
+            raise ValueError(f"Invalid source file ({state}): {name}")
+        originals[name] = info
+    rows = []
+    for root in roots:
+        if key(root) == key(source):
+            continue
+        copies = []
+        for name, original in originals.items():
+            state, info = copy_path(root, name)
+            if state == "regular":
+                if os.path.samestat(original, info):
+                    state = "shared"
+                elif original.st_size != info.st_size or not same_bytes(
+                        os.path.join(source, name), os.path.join(root, name)):
+                    state = "different"
+                elif info.st_nlink > 1:
+                    state = "shared"
+                else:
+                    state = "match"
+            copies.append(dict(path=name, state=state))
+        rows.append(dict(root=root, copies=copies))
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-C", default=".", help="repository directory")
     parser.add_argument("--select", action="append", metavar="ROOT",
                         help="worktree root, repeat for a group (default all)")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--verify-copy", action="append", metavar="PATH",
+                       help="compare a file from -C with copies under --select roots (repeatable)")
     modes.add_argument("--submodules", action="store_true",
                        help="inspect indexed submodule checkouts and local changes recursively")
     modes.add_argument("--missing-from", metavar="TREE",
@@ -521,6 +596,16 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
+        if args.verify_copy:
+            rows = verify_copies(args.C, args.select, args.verify_copy)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            else:
+                for row in rows:
+                    print(ascii(row["root"]))
+                    for item in row["copies"]:
+                        print(" ", item["state"], ascii(item["path"]))
+            return int(any(item["state"] != "match" for row in rows for item in row["copies"]))
         if args.missing_from is not None:
             if not args.missing_from:
                 parser.error("expected a tree or commit")

@@ -74,6 +74,42 @@ Exit 1 means potential cycles, 0 means none in the mapped graph even
 if some entries were unmapped, and 2 means inspection or argument errors.
 Check the unmapped count before drawing conclusions.
 
+## Verify copies after worktree creation
+
+Ignored files can be missing even when both checkouts have clean Git
+status. See [Codex #60015](https://github.com/openai/codex/issues/60015).
+Check the actual destinations after any worktree setup command.
+
+```sh
+python linkscope.py -C /work/main --select /work/topic --verify-copy AGENTS.override.md --verify-copy config/local.txt --json
+```
+
+The checkout containing `-C` supplies the originals. Provide at least
+one other registered worktree root with `--select`. Repeat it to check
+several destinations. Give literal source-root-relative paths using
+forward slashes. Include only files that should be independent copies.
+Paths use host filesystem lookup rules. No pattern expansion or
+`.worktreeinclude` parsing is involved.
+
+JSON lists each destination `root` and its `copies` with `path` and
+`state`. Keep the output private if filenames are sensitive. No file
+contents or hashes are printed. Only named files are compared, in
+chunks, without copying or executing them.
+
+* `match` means identical bytes and no indication of a hard-linked
+  destination. File permissions and timestamps are outside the check.
+* `shared` means the same file as the source or an identical destination
+  with multiple hard links. Edits may affect another path.
+* `different` means the sizes or contents differ, including line endings.
+* `missing`, `not-regular`, `link` and `nested` flag missing files,
+  unexpected types, symbolic links or reparse points, and directories
+  containing another .git entry along the destination path.
+
+Exit 0 means all copies match. Exit 1 means at least one failed.
+Exit 2 includes invalid or missing originals and invalid selections.
+Use stable, trusted checkouts with reliable file identities and link
+counts. This check cannot identify which tool created a file.
+
 ## Locate paths missing from a snapshot
 
 A clean Git status can hide local files omitted from a recovery tree.
