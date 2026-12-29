@@ -285,7 +285,8 @@ def indirect(info):
         getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def files(root, boundaries, skipped, errors, visited, links=None, directories=None):
+def files(root, boundaries, skipped, errors, visited, links=None, directories=None,
+          regular=None):
     pending = [root]
     while pending:
         folder = pending.pop()
@@ -324,11 +325,49 @@ def files(root, boundaries, skipped, errors, visited, links=None, directories=No
                         if key(item.path) not in boundaries:
                             pending.append(item.path)
                     elif stat.S_ISREG(info.st_mode):
+                        if regular is not None:
+                            regular(item.path, info.st_size)
                         yield info
                     else:
                         skipped["special"] += 1
         except OSError as exc:
             errors.append(str(exc))
+
+
+def snapshot_gaps(repo, selected, revision):
+    """Compare regular file paths against a tree, independently of the index."""
+    env = git_env()
+    boundaries = set(map(key, worktrees(repo)))
+    rows, visited = [], set()
+    for root, _ in checked_roots(repo, selected, env):
+        def query(*args):
+            return subprocess.check_output(["git", "-C", root, *args], env=env,
+                                           stderr=subprocess.PIPE)
+
+        tree = query("rev-parse", "--verify", "--end-of-options",
+                     revision + "^{tree}").strip().decode("ascii")
+        entries = query("ls-tree", "-rz", "--full-tree", tree)
+        covered = set()
+        for entry in entries.split(b"\0"):
+            if entry.startswith(b"100"):
+                name = entry.split(b"\t", 1)[1]
+                covered.add(name.decode("utf8") if os.name == "nt" else os.fsdecode(name))
+
+        missing, errors, skipped = [], [], Counter()
+
+        def compare(path, size):
+            name = os.path.relpath(path, root).replace(os.sep, "/")
+            if name not in covered:
+                missing.append(dict(path=name, bytes=size))
+
+        for _ in files(root, boundaries, skipped, errors, visited, regular=compare):
+            pass
+        if errors:
+            raise ValueError(errors[0])
+        missing.sort(key=lambda item: (-item["bytes"], item["path"]))
+        rows.append(dict(root=root, tree=tree, missing=missing, skipped=skipped,
+                         missing_bytes=sum(item["bytes"] for item in missing)))
+    return rows
 
 
 def components(edges):
@@ -464,6 +503,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--submodules", action="store_true",
                        help="inspect indexed submodule checkouts and local changes recursively")
+    modes.add_argument("--missing-from", metavar="TREE",
+                       help="list local regular file paths absent as regular files in a Git tree")
     modes.add_argument("--link-cycles", action="store_true",
                        help="find potential directory cycles within each worktree")
     modes.add_argument("--link-paths", action="store_true",
@@ -480,6 +521,20 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
+        if args.missing_from is not None:
+            if not args.missing_from:
+                parser.error("expected a tree or commit")
+            rows = snapshot_gaps(args.C, args.select, args.missing_from)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            else:
+                for row in rows:
+                    print(ascii(row["root"]), "tree:", row["tree"])
+                    print("Missing paths:", len(row["missing"]), "bytes:", row["missing_bytes"],
+                          "skipped:", dict(row["skipped"]))
+                    for item in row["missing"]:
+                        print(" ", item["bytes"], ascii(item["path"]))
+            return int(any(row["missing"] for row in rows))
         if args.submodules:
             rows = submodules(args.C, args.select)
             if args.json:

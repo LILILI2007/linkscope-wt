@@ -74,6 +74,44 @@ Exit 1 means potential cycles, 0 means none in the mapped graph even
 if some entries were unmapped, and 2 means inspection or argument errors.
 Check the unmapped count before drawing conclusions.
 
+## Locate paths missing from a snapshot
+
+A clean Git status can hide local files omitted from a recovery tree.
+See [Codex #65385](https://github.com/openai/codex/issues/65385).
+Use Git 2.31+ and specify the actual commit or tree ID if known.
+
+```sh
+python linkscope.py -C /work/main --missing-from HEAD
+python linkscope.py -C /work/main --missing-from HEAD~1 --select /work/topic --json
+```
+
+Each selected checkout resolves the revision independently. HEAD compares
+against that checkout's last commit. The tool has no access to private
+application snapshots unless you supply a corresponding local Git tree.
+For a quick ignored-only listing in one checkout, Git also offers
+`git ls-files --others --ignored --exclude-standard`.
+
+The scanner compares local regular files, including ignored files and
+staged additions, against regular file names in the tree. It leaves the
+index alone. Names match exactly, including case, with / separators.
+JSON includes root, resolved tree, missing (path and logical bytes),
+missing_bytes and skipped counts. Largest files come first. For example,
+a 41-byte ignored marker can show as `41 '.local-state/task-base'`.
+Keep output private if file names are sensitive.
+
+Exit 1 means missing paths, 0 means none found in scope and 2 indicates
+an error such as an unavailable revision. Links, reparse points and
+special files are skipped. Registered nested worktrees are separate.
+Other nested checkouts including initialized submodules may contribute
+many paths since the parent records only a Git link. The scan skips
+.git entries. It counts hard-linked paths separately and keeps tree
+paths and results in memory. Use stable trusted trees.
+
+**A match says nothing about file contents.** Changes at an existing
+path, deleted files and empty directories are outside this check.
+Inspect local changes and preserve important files independently before
+removing a checkout.
+
 ## Check for interrupted operations
 
 A worktree can have an empty porcelain status during a bisect or a

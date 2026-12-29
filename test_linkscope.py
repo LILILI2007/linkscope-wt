@@ -121,6 +121,43 @@ class Worktrees(unittest.TestCase):
         self.assertEqual(len(set(labels.values())), 1501)
         self.assertEqual(labels[1500], labels[3000])
 
+    def test_snapshot_ignored_staged_and_untracked(self):
+        (self.a / ".gitignore").write_bytes(b"cache/\n")
+        self.git("-C", self.a, "add", ".gitignore")
+        self.commit_detached(self.a)
+        (self.a / ".gitignore").write_bytes(b"cache/\n# modified\n")
+        (self.a / "cache").mkdir()
+        (self.a / "cache/task-base").write_bytes(b"0" * 40 + b"\n")
+        (self.a / "staged").write_bytes(b"aa")
+        self.git("-C", self.a, "add", "staged")
+        (self.a / "中文 x").touch()
+        row, = self.cli("--missing-from", "HEAD", "--select", self.a, code=1)
+        self.assertEqual(row["missing_bytes"], 43)
+        self.assertEqual(row["missing"], [dict(path="cache/task-base", bytes=41),
+                                          dict(path="staged", bytes=2),
+                                          dict(path="中文 x", bytes=0)])
+
+    def test_snapshot_different_revision(self):
+        (self.b / "new").touch()
+        self.git("-C", self.b, "add", "new")
+        self.commit_detached(self.b)
+        self.cli("--missing-from", "HEAD")
+        row, = self.cli("--missing-from", "HEAD~1", "--select", self.b, code=1)
+        self.assertEqual(row["missing"], [dict(path="new", bytes=0)])
+
+    def test_snapshot_boundaries(self):
+        nested = self.a / "nested"
+        self.add_tree(nested)
+        (nested / "extra").touch()
+        self.directory_link(self.a / "alias", nested)
+        row, = self.cli("--missing-from", "HEAD", "--select", self.a)
+        self.assertEqual(row["skipped"]["links_or_reparse_points"], 1)
+        self.assertEqual(row["missing"], [])
+
+    def test_snapshot_invalid(self):
+        self.cli("--missing-from", "no-such-tree", code=2)
+        self.cli("--missing-from", "HEAD", "--local-changes", code=2)
+
     def test_link_modes_exclusive(self):
         self.cli("--link-paths", "--operations", code=2)
 
