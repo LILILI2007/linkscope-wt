@@ -402,7 +402,7 @@ def components(edges):
     return labels
 
 
-def directory_cycles(root, directories, links):
+def directory_graph(root, directories, links):
     edges = {v: [] for v in directories}
     for child in directories:
         if child != key(root):
@@ -425,6 +425,37 @@ def directory_cycles(root, directories, links):
         if dst in directories:
             edges[src].append(dst)
             mapped.append((link, src, dst))
+    return edges, mapped
+
+
+def fanout(root, directories, links, depth):
+    if not 0 <= depth <= 64:
+        raise ValueError("Use a depth from 0 to 64")
+    edges, mapped = directory_graph(root, directories, links)
+    frontier = Counter({key(root): 1})
+    totals = Counter()
+    levels = []
+    for level in range(depth + 1):
+        totals.update(frontier)
+        levels.append(sum(frontier.values()))
+        if level == depth or not frontier:
+            break
+        following = Counter()
+        for src, count in frontier.items():
+            for dst in edges[src]:
+                following[dst] += count
+        frontier = following
+    repeated = [dict(path=os.path.relpath(directories[node], root), visits=count)
+                for node, count in totals.items() if count > 1]
+    repeated.sort(key=lambda row: (-row["visits"], row["path"]))
+    return dict(root=root, depth=depth, links_seen=len(links), unmapped=len(links) - len(mapped),
+                visits_by_depth=levels, visits=sum(levels), unique=len(totals),
+                extra_visits=sum(levels) - len(totals), repeated_directories=len(repeated),
+                most_visited=repeated[:10])
+
+
+def directory_cycles(root, directories, links):
+    edges, mapped = directory_graph(root, directories, links)
     labels = components(edges)
     cycles = [dict(link, target=os.path.relpath(directories[dst], root))
               for link, src, dst in mapped if labels[src] == labels[dst]]
@@ -432,18 +463,21 @@ def directory_cycles(root, directories, links):
                 unmapped=len(links) - len(mapped))
 
 
-def link_paths(repo, selected, cycles=False):
+def link_paths(repo, selected, cycles=False, depth=None):
     boundaries = set(map(key, worktrees(repo)))
     visited = set()
     rows = []
     for root, _ in checked_roots(repo, selected, git_env()):
         links, errors = [], []
-        directories = {} if cycles else None
+        directories = {} if cycles or depth is not None else None
         for _ in files(root, boundaries, Counter(), errors, visited, links, directories):
             pass
         if errors:
             raise ValueError(errors[0])
         links.sort(key=lambda link: link["path"])
+        if depth is not None:
+            rows.append(fanout(root, directories, links, depth))
+            continue
         rows.append(directory_cycles(root, directories, links) if cycles
                     else dict(root=root, links=links))
     return rows
@@ -643,6 +677,8 @@ def main():
                        help="inspect indexed submodule checkouts and local changes recursively")
     modes.add_argument("--missing-from", metavar="TREE",
                        help="list local regular file paths absent as regular files in a Git tree")
+    modes.add_argument("--link-fanout", type=int, metavar="DEPTH", choices=range(65),
+                       help="model repeated directory visits via mapped links to depth 0-64")
     modes.add_argument("--link-cycles", action="store_true",
                        help="find potential directory cycles within each worktree")
     modes.add_argument("--link-paths", action="store_true",
@@ -707,6 +743,17 @@ def main():
                               *(f"{k}={m[k]}" for k in ("tracked", "untracked", "ignored") if k in m))
             return int(any(m["state"] != "match" or m["tracked"] or m["untracked"] or m["ignored"]
                            for row in rows for m in row["modules"]))
+        if args.link_fanout is not None:
+            rows = link_paths(args.C, args.select, depth=args.link_fanout)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            else:
+                for row in rows:
+                    print(ascii(row["root"]), "visits:", row["visits"], "unique:", row["unique"],
+                          "extra:", row["extra_visits"], "unmapped:", row["unmapped"])
+                    for item in row["most_visited"]:
+                        print(" ", item["visits"], "visits to", ascii(item["path"]))
+            return int(any(row["extra_visits"] for row in rows))
         if args.link_paths or args.link_cycles:
             rows = link_paths(args.C, args.select, args.link_cycles)
             if args.json:

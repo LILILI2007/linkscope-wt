@@ -84,6 +84,44 @@ class Worktrees(unittest.TestCase):
         self.assertEqual(r["bytes"], 8)
 
 
+    def test_fanout_plain(self):
+        (self.a / "src/data").mkdir(parents=True)
+        r, = self.cli("--link-fanout", 2, "--select", self.a)
+        self.assertEqual(r["visits_by_depth"], [1, 1, 1])
+        self.assertEqual(r["extra_visits"], 0)
+
+    def test_fanout_acyclic(self):
+        (self.a / "src/deep").mkdir(parents=True)
+        self.directory_link(self.a / "alias", self.a / "src")
+        r, = self.cli("--link-fanout", 2, "--select", self.a, code=1)
+        self.assertEqual(r["visits_by_depth"], [1, 2, 2])
+        self.assertEqual(r["extra_visits"], 2)
+        self.assertEqual(r["unique"], 3)
+        self.assertEqual(r["repeated_directories"], 2)
+
+    def test_fanout_external(self):
+        self.directory_link(self.a / "external", self.b)
+        r, = self.cli("--link-fanout", 1, "--select", self.a)
+        self.assertEqual(r["unmapped"], 1)
+        self.assertEqual(r["visits"], 1)
+
+    def test_fanout_depth_zero(self):
+        self.directory_link(self.a / "self", self.a)
+        r, = self.cli("--link-fanout", 0, "--select", self.a)
+        self.assertEqual(r["visits_by_depth"], [1])
+
+    def test_fanout_cycle(self):
+        self.directory_link(self.a / "first", self.a)
+        self.directory_link(self.a / "second", self.a)
+        r, = self.cli("--link-fanout", 64, "--select", self.a, code=1)
+        self.assertEqual(r["visits"], 2**65 - 1)
+        self.assertEqual(r["most_visited"], [dict(path=".", visits=2**65 - 1)])
+
+    def test_fanout_bounds(self):
+        self.cli("--link-fanout", -1, code=2)
+        self.cli("--link-fanout", 65, code=2)
+
+
     def commit_detached(self, root):
         self.git("-C", str(root), "-c", "user.name=test", "-c",
                  "user.email=test@example.invalid", "-c", "commit.gpgsign=false",

@@ -74,6 +74,41 @@ Exit 1 means potential cycles, 0 means none in the mapped graph even
 if some entries were unmapped, and 2 means inspection or argument errors.
 Check the unmapped count before drawing conclusions.
 
+## Estimate repeated directory visits
+
+Multiple links to the same directory can multiply a recursive scan even
+without a cycle. Use this before enabling an application that walks
+directory links. See [Codex #62453](https://github.com/openai/codex/issues/62453)
+for a discovery problem involving aliases.
+
+```sh
+python linkscope.py -C /work/main --link-fanout 8
+python linkscope.py -C /work/main --select /work/topic --link-fanout 4 --json
+```
+
+Supply a maximum depth from 0 to 64, with the worktree root at zero.
+The scanner inventories the whole worktree once using the same mapping
+and exclusions as `--link-cycles`. Depth limits the **model**, not the
+inventory. At each depth it adds counts for every ordinary directory
+edge and every mapped directory alias. It never recursively walks the
+aliases. The model assumes no visited set, no ignore filtering and no
+OS link limits. Actual applications can use different policies.
+
+For example, with src/deep and another root entry pointing to src,
+depth 2 gives levels [1, 2, 2], five visits to three directories and
+two extra visits. A shortcut to a deeper directory can also give a
+first visit without repetition within your chosen depth.
+
+JSON includes depth, visits_by_depth (stops at the first empty level),
+visits, unique, extra_visits, repeated_directories, up to ten most_visited
+repeated paths with counts, links_seen and unmapped. Counts can exceed
+the exact integer range of JavaScript numbers. Use an arbitrary precision
+JSON reader for large counts. Exit 1 means at least one repeated visit,
+0 means none in scope and 2 indicates an error. Review unmapped links
+separately. Counts describe potential traversal, not actual application
+timing or a recommendation to remove links.
+
+
 ## Verify copies after worktree creation
 
 Ignored files can be missing even when both checkouts have clean Git
