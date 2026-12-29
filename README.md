@@ -175,6 +175,40 @@ and exit 2 on inspection errors. Use a standard .git directory for the
 main checkout. Missing worktrees and separate main Git directories
 require manual inspection. Always use trusted repositories.
 
+## Which ignore rules account for the most data?
+
+A clean Git status can hide large build directories and small local state.
+Before archiving a checkout, compare the rules that account for these
+files across worktrees:
+
+```sh
+python linkscope.py -C /work/main --ignored-size
+python linkscope.py -C /work/main --ignored-size --select /work/topic --json
+```
+
+For example, `1124250 bytes in 1500 files from '.gitignore' line 1`
+points to a rule to investigate. The output does not include individual
+ignored filenames, patterns or file contents. Keep it local if checkout
+roots or rule source paths are sensitive. To inspect a specific path,
+run `git check-ignore -v -- path/to/file` in the relevant checkout.
+
+Each JSON row has root, files, bytes, skipped and rules. Rules list
+source, line, files and bytes in descending byte order. Exit 1 means at
+least one ignored regular file (including empty files), 0 means none in
+scope, and 2 indicates an error. This does not determine whether files
+are backed up or safe to remove.
+
+Git enumerates untracked ignored paths with `ls-files --others --ignored
+--exclude-standard`. Linkscope reads filesystem metadata, then asks
+`git check-ignore -v -z --stdin` for the matching rules. Forced tracked
+files and paths outside Git's listing do not count. The size pass skips
+links, reparse points, special files and entries under nested .git roots.
+Skipped counts cover listed entries only. Hard-linked paths count
+separately. These are logical sizes, not recoverable disk space. Use
+stable trusted worktrees. The scan holds names and rule data in memory
+and can take time for large dependency trees.
+
+
 ## Check for local work
 
 ```sh

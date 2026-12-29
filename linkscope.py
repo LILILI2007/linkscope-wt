@@ -568,12 +568,75 @@ def verify_copies(repo, selected, names):
     return rows
 
 
+def ignored_sizes(repo, selected):
+    env = git_env()
+    rows = []
+    for root, _ in checked_roots(repo, selected, env):
+        cmd = ["git", "-C", root]
+        listing = subprocess.check_output(
+            cmd + ["ls-files", "-z", "--others", "--ignored", "--exclude-standard"],
+            env=env, stderr=subprocess.PIPE)
+        sizes = {}
+        skipped = Counter()
+        parents = {"": True}
+        for raw in listing.split(b"\0"):
+            if not raw:
+                continue
+            name = raw.decode("utf8") if os.name == "nt" else os.fsdecode(raw)
+            parts = name.removesuffix("/").split("/")
+            if any(p in ("", ".", "..") or p.lower() == ".git" or
+                   (os.name == "nt" and (":" in p or "\\" in p)) for p in parts):
+                raise ValueError("Unexpected ignored path")
+            parent = ""
+            for part in parts[:-1]:
+                parent = os.path.join(parent, part)
+                if parent not in parents:
+                    path = os.path.join(root, parent)
+                    info = os.lstat(path)
+                    parents[parent] = (not indirect(info) and stat.S_ISDIR(info.st_mode)
+                                       and not os.path.lexists(os.path.join(path, ".git")))
+                if not parents[parent]:
+                    break
+            if not parents[parent]:
+                skipped["indirect_or_nested"] += 1
+                continue
+            info = os.lstat(os.path.join(root, *parts))
+            if indirect(info) or not stat.S_ISREG(info.st_mode):
+                skipped["non_regular"] += 1
+                continue
+            sizes[raw] = info.st_size
+        groups = {}
+        if sizes:
+            data = subprocess.check_output(
+                cmd + ["check-ignore", "--stdin", "-v", "-z"],
+                input=b"\0".join(sizes) + b"\0", env=env, stderr=subprocess.PIPE)
+            fields = data.split(b"\0")
+            if fields.pop() or len(fields) != 4 * len(sizes):
+                raise ValueError("Incomplete ignore metadata")
+            for i, expected in enumerate(sizes):
+                source, number, pattern, raw = fields[4*i:4*i+4]
+                if raw != expected or not number.isdigit() or pattern.startswith(b"!"):
+                    raise ValueError("Inconsistent ignore metadata")
+                label = source.decode("utf8") if os.name == "nt" else os.fsdecode(source)
+                group = groups.setdefault((label, number), dict(source=label, line=int(number),
+                                                                files=0, bytes=0))
+                group["files"] += 1
+                group["bytes"] += sizes[raw]
+        rules = sorted(groups.values(), key=lambda r: (-r["bytes"], r["source"], r["line"]))
+        rows.append(dict(root=root, rules=rules, files=len(sizes), bytes=sum(sizes.values()),
+                         skipped=skipped))
+    return rows
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-C", default=".", help="repository directory")
     parser.add_argument("--select", action="append", metavar="ROOT",
                         help="worktree root, repeat for a group (default all)")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--ignored-size", action="store_true",
+                       help="group ignored regular files by ignore source and line")
     modes.add_argument("--verify-copy", action="append", metavar="PATH",
                        help="compare a file from -C with copies under --select roots (repeatable)")
     modes.add_argument("--submodules", action="store_true",
@@ -596,6 +659,18 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
+        if args.ignored_size:
+            rows = ignored_sizes(args.C, args.select)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+            else:
+                for row in rows:
+                    print(ascii(row["root"]), "files:", row["files"], "bytes:", row["bytes"],
+                          "skipped:", dict(row["skipped"]))
+                    for rule in row["rules"]:
+                        print(" ", rule["bytes"], "bytes in", rule["files"], "files from",
+                              ascii(rule["source"]), "line", rule["line"])
+            return int(any(row["files"] for row in rows))
         if args.verify_copy:
             rows = verify_copies(args.C, args.select, args.verify_copy)
             if args.json:

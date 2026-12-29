@@ -34,6 +34,56 @@ class Worktrees(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stderr)
         return json.loads(result.stdout) if result.stdout else None
 
+    def test_ignored_empty(self):
+        (self.b / "untracked").write_bytes(b"x")
+        rows = self.cli("--ignored-size")
+        self.assertEqual([r["files"] for r in rows], [0, 0])
+
+    def test_ignored_groups(self):
+        (self.b / ".gitignore").write_bytes(b"*.tmp\n!keep.tmp\nout/\n")
+        (self.b / "out").mkdir()
+        (self.b / "out/one").write_bytes(b"123")
+        (self.b / "out/two").write_bytes(b"123")
+        (self.b / "keep.tmp").write_bytes(b"skip")
+        (self.b / "omit.tmp").write_bytes(b"exclude")
+        self.git("-C", self.b, "add", "-f", "omit.tmp")
+        (self.b / "space 文.tmp").write_bytes(b"1234")
+        r, = self.cli("--ignored-size", "--select", self.b, code=1)
+        self.assertEqual(r["bytes"], 10)
+        self.assertEqual(r["files"], 3)
+        self.assertEqual([g["line"] for g in r["rules"]], [3, 1])
+        self.assertNotIn("space", json.dumps(r["rules"]))
+
+    def test_ignored_nested_rule(self):
+        (self.a / "src").mkdir()
+        (self.a / "src/.gitignore").write_bytes(b"\n*.hidden\n")
+        (self.a / "src/file.hidden").touch()
+        r, = self.cli("--ignored-size", "--select", self.a, code=1)
+        self.assertEqual(r["rules"], [dict(source="src/.gitignore", line=2, files=1, bytes=0)])
+
+    def test_ignored_exclude(self):
+        (self.a / ".git/info/exclude").write_bytes(b"*.local\n")
+        (self.b / "blob.local").write_bytes(b"test")
+        r, = self.cli("--ignored-size", "--select", self.b, code=1)
+        self.assertTrue(r["rules"][0]["source"].endswith("info/exclude"))
+
+    def test_ignored_link(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "item").write_bytes(b"outside")
+        (self.a / ".gitignore").write_bytes(b"cache\n")
+        self.directory_link(self.a / "cache", outside)
+        r, = self.cli("--ignored-size", "--select", self.a)
+        self.assertEqual(r["bytes"], 0)
+
+    def test_ignored_hardlinks(self):
+        (self.a / ".gitignore").write_bytes(b"*.hid\n")
+        (self.a / "one.hid").write_bytes(b"data")
+        os.link(self.a / "one.hid", self.a / "two.hid")
+        r, = self.cli("--ignored-size", "--select", self.a, code=1)
+        self.assertEqual(r["bytes"], 8)
+
+
     def commit_detached(self, root):
         self.git("-C", str(root), "-c", "user.name=test", "-c",
                  "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
