@@ -663,12 +663,58 @@ def ignored_sizes(repo, selected):
 
 
 
+def inventory(folder, repos):
+    if not folder:
+        raise ValueError("Expected a scan directory")
+    root = os.path.abspath(folder)
+    info = os.lstat(root)
+    if indirect(info) or not stat.S_ISDIR(info.st_mode):
+        raise ValueError("Expected a direct directory")
+    rows = {}
+    skipped = 0
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                if os.path.normcase(entry.name) == ".git":
+                    marker = "special"
+                    if indirect(info):
+                        marker = "link"
+                    elif stat.S_ISDIR(info.st_mode):
+                        marker = "directory"
+                    elif stat.S_ISREG(info.st_mode):
+                        marker = "file"
+                    if key(current) in rows:
+                        raise ValueError("Ambiguous marker paths")
+                    rows[key(current)] = dict(root=current, marker=marker, registries=[])
+                elif indirect(info):
+                    skipped += 1
+                elif stat.S_ISDIR(info.st_mode):
+                    pending.append(entry.path)
+    for repo in repos:
+        for path in worktrees(repo):
+            try:
+                common = os.path.commonpath([key(root), key(path)])
+            except ValueError:  # Different drives.
+                continue
+            if common == key(root):
+                row = rows.setdefault(key(path), dict(root=path, marker=None, registries=[]))
+                row["registries"].append(repo)
+    return dict(roots=[rows[k] for k in sorted(rows)], skipped_links=skipped)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("-C", default=".", help="repository directory")
+    parser.add_argument("-C", help="repository directory")
     parser.add_argument("--select", action="append", metavar="ROOT",
                         help="worktree root, repeat for a group (default all)")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--inventory-under", metavar="DIR",
+                       help="find .git markers and compare supplied registrations")
+    parser.add_argument("--registry", action="append", default=[], metavar="REPO",
+                        help="trusted repository for inventory comparison, repeatable")
     modes.add_argument("--ignored-size", action="store_true",
                        help="group ignored regular files by ignore source and line")
     modes.add_argument("--verify-copy", action="append", metavar="PATH",
@@ -694,7 +740,24 @@ def main():
                        help="count tracked changes, untracked paths and ignored entries per root")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if args.registry and args.inventory_under is None:
+        parser.error("--registry requires --inventory-under")
     try:
+        if args.inventory_under is not None:
+            if args.select:
+                parser.error("--inventory-under scans the entire directory")
+            repos = ([] if args.C is None else [args.C]) + args.registry
+            report = inventory(args.inventory_under, repos)
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                for row in report["roots"]:
+                    print(ascii(row["root"]), row["marker"] or "unseen",
+                          "registries", ascii(row["registries"]))
+                print("Skipped links", report["skipped_links"])
+            return int(bool(report["roots"] or report["skipped_links"]))
+        if args.C is None:
+            args.C = "."
         if args.ignored_size:
             rows = ignored_sizes(args.C, args.select)
             if args.json:

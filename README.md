@@ -13,6 +13,43 @@ worktree's normal index. Temporary hook indexes, environment-supplied
 Git configuration overrides listed by that command and repositories
 requiring custom object directory variables are outside this mode of use.
 
+## Inventory a shared directory before cleanup
+
+Temporary folders can contain linked checkouts from many repositories.
+See [Codex #70969](https://github.com/openai/codex/issues/70969).
+Start with a metadata scan. No Git executable is needed for the first command.
+
+```sh
+python linkscope.py --inventory-under /scratch/runs
+python linkscope.py --inventory-under /scratch/runs --registry /src/app --registry /src/lib --json
+```
+
+For each root, read the marker and registries together.
+
+* A directory often marks a primary checkout. A file could belong to a
+  worktree, submodule or separate Git directory. Links and special markers
+  need manual review. Marker contents and targets are never read by the scanner.
+* Registries list the supplied repositories whose Git worktree lists
+  contain that path. An empty array means no supplied list matched.
+  A null marker (unseen in text output) means Git listed the path but
+  the scan saw no marker there. Check skipped links and missing directories.
+* Compare by absolute path with platform case normalization. A match
+  does not validate ownership, contents or the Git backpointer.
+  Check the trusted repository's worktree list and inspect local changes
+  separately before deciding what to keep.
+
+Only supply trusted repositories. Explicit -C adds another registry.
+Git runs only for supplied repositories. Omit --select in this mode.
+The metadata walk includes nested and ignored directories, skips .git
+contents and counts other links or reparse points as skipped_links.
+Use stable directories with trusted parent paths. Mounts can be crossed.
+Bare repositories, changes without a marker and paths through aliases
+can be missed. Keep reported paths private.
+
+Exit 1 requests review of any row or skipped link. Exit 0 means neither
+was found. Exit 2 indicates an inspection or usage error. No result
+authorizes deletion.
+
 ## Locate links before archiving a worktree
 
 Extract the release ZIP and run from that directory with Python 3.9+

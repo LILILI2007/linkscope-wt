@@ -34,6 +34,43 @@ class Worktrees(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stderr)
         return json.loads(result.stdout) if result.stdout else None
 
+    def test_inventory(self):
+        report = self.cli("--inventory-under", self.root, code=1)
+        self.assertEqual({(Path(r["root"]), r["marker"]) for r in report["roots"]},
+                         {(self.a, "directory"), (self.b, "file")})
+        self.assertTrue(all(r["registries"] == [str(self.a)] for r in report["roots"]))
+
+    def test_inventory_missing(self):
+        (self.b / ".git").unlink()
+        row, = self.cli("--inventory-under", self.b, code=1)["roots"]
+        self.assertIsNone(row["marker"])
+        self.assertEqual(row["registries"], [str(self.a)])
+
+    def test_inventory_nested(self):
+        other = self.b / "nested"
+        other.mkdir()
+        (other / ".git").write_text("invalid gitfile")
+        results = self.cli("--inventory-under", self.b, code=1)
+        self.assertEqual(results["roots"][1],
+                         dict(root=str(other), marker="file", registries=[]))
+
+    def test_inventory_empty(self):
+        empty = self.root / "main-copy"
+        empty.mkdir()
+        self.assertEqual(self.cli("--inventory-under", empty)["roots"], [])
+
+    def test_inventory_args(self):
+        self.cli("--inventory-under", self.root, "--select", self.a, code=2)
+        self.cli("--registry", self.a, code=2)
+        self.cli("--inventory-under", self.b / ".git", code=2)
+
+    def test_inventory_offline(self):
+        result = subprocess.run([sys.executable, linkscope.__file__, "--json",
+                                 "--inventory-under", self.b], capture_output=True,
+                                env=dict(os.environ, PATH=""))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["roots"][0]["registries"], [])
+
     def test_ignored_empty(self):
         (self.b / "untracked").write_bytes(b"x")
         rows = self.cli("--ignored-size")
