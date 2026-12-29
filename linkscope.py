@@ -24,7 +24,7 @@ def git_env():
     return env
 
 
-def registrations(repo):
+def registration_details(repo):
     data = subprocess.check_output(
         ["git", "-C", repo, "worktree", "list", "--porcelain", "-z"],
         stderr=subprocess.PIPE, env=git_env())
@@ -38,10 +38,18 @@ def registrations(repo):
         head = next((field[5:] for field in fields if field.startswith(b"HEAD ")), None)
         if root in records:
             raise ValueError("Duplicate worktree")
-        records[root] = (head, b"detached" in fields)
+        flags = {field.partition(b" ")[0] for field in fields[1:]}
+        records[root] = (head, dict(detached=b"detached" in flags,
+                                    locked=b"locked" in flags,
+                                    prunable=b"prunable" in flags))
     if not records or len(set(map(key, records))) != len(records):
         raise ValueError("No working trees or ambiguous paths")
     return records
+
+
+def registrations(repo):
+    return {path: (head, state["detached"])
+            for path, (head, state) in registration_details(repo).items()}
 
 
 def worktrees(repo):
@@ -688,20 +696,21 @@ def inventory(folder, repos):
                         marker = "file"
                     if key(current) in rows:
                         raise ValueError("Ambiguous marker paths")
-                    rows[key(current)] = dict(root=current, marker=marker, registries=[])
+                    rows[key(current)] = dict(root=current, marker=marker, registries=[], states=[])
                 elif indirect(info):
                     skipped += 1
                 elif stat.S_ISDIR(info.st_mode):
                     pending.append(entry.path)
     for repo in repos:
-        for path in worktrees(repo):
+        for path, (_, state) in registration_details(repo).items():
             try:
                 common = os.path.commonpath([key(root), key(path)])
             except ValueError:  # Different drives.
                 continue
             if common == key(root):
-                row = rows.setdefault(key(path), dict(root=path, marker=None, registries=[]))
+                row = rows.setdefault(key(path), dict(root=path, marker=None, registries=[], states=[]))
                 row["registries"].append(repo)
+                row["states"].append(state)
     return dict(roots=[rows[k] for k in sorted(rows)], skipped_links=skipped)
 
 
@@ -752,8 +761,10 @@ def main():
                 print(json.dumps(report, indent=2))
             else:
                 for row in report["roots"]:
-                    print(ascii(row["root"]), row["marker"] or "unseen",
-                          "registries", ascii(row["registries"]))
+                    print(ascii(row["root"]), row["marker"] or "unseen")
+                    for repo, state in zip(row["registries"], row["states"]):
+                        flags = [name for name, active in state.items() if active]
+                        print("  registry", ascii(repo), *flags)
                 print("Skipped links", report["skipped_links"])
             return int(bool(report["roots"] or report["skipped_links"]))
         if args.C is None:

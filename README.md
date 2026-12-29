@@ -33,6 +33,13 @@ For each root, read the marker and registries together.
   contain that path. An empty array means no supplied list matched.
   A null marker (unseen in text output) means Git listed the path but
   the scan saw no marker there. Check skipped links and missing directories.
+* The states array follows registries in the same order. Each entry
+  carries Git's detached, locked and prunable flags. A missing directory
+  on an offline drive can still be locked. Prunable refers to registration
+  metadata and says nothing about the value of files or commits.
+  Lock and prune reasons are omitted. See
+  [Codex #54891](https://github.com/openai/codex/issues/54891) and
+  [Git worktree details](https://git-scm.com/docs/git-worktree).
 * Compare by absolute path with platform case normalization. A match
   does not validate ownership, contents or the Git backpointer.
   Check the trusted repository's worktree list and inspect local changes

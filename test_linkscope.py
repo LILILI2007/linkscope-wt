@@ -52,7 +52,29 @@ class Worktrees(unittest.TestCase):
         (other / ".git").write_text("invalid gitfile")
         results = self.cli("--inventory-under", self.b, code=1)
         self.assertEqual(results["roots"][1],
-                         dict(root=str(other), marker="file", registries=[]))
+                         dict(root=str(other), marker="file", registries=[], states=[]))
+
+    def test_inventory_locked(self):
+        self.git("-C", self.a, "worktree", "lock", "--reason", "private note", self.b)
+        report = self.cli("--inventory-under", self.b, code=1)
+        self.assertNotIn("private note", json.dumps(report))
+        self.assertEqual(report["roots"][0]["states"],
+                         [dict(locked=True, detached=True, prunable=False)])
+
+    def test_inventory_moved(self):
+        pool = self.root / "pool"
+        pool.mkdir()
+        self.add_tree(pool / "topic")
+        (pool / "topic").rename(self.root / "moved")
+        row, = self.cli("--inventory-under", pool, code=1)["roots"]
+        self.assertIsNone(row["marker"])
+        self.assertEqual(row["states"], [dict(locked=False, detached=True, prunable=True)])
+
+    def test_inventory_two_lists(self):
+        self.git("-C", self.a, "worktree", "lock", self.b)
+        row, = self.cli("--inventory-under", self.b, "--registry", self.b, code=1)["roots"]
+        self.assertEqual(row["registries"], [str(self.a), str(self.b)])
+        self.assertEqual(row["states"], [dict(locked=True, detached=True, prunable=False)] * 2)
 
     def test_inventory_empty(self):
         empty = self.root / "main-copy"
