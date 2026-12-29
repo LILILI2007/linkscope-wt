@@ -86,6 +86,41 @@ class Worktrees(unittest.TestCase):
         self.b.rename(self.root / "moved")
         self.cli("--link-paths", code=2)
 
+    def test_cycles_with_incoming_alias(self):
+        x, y = self.b / "x", self.b / "y"
+        x.mkdir()
+        y.mkdir()
+        self.directory_link(self.b / "alias", x)
+        self.directory_link(x / "to-y", y)
+        self.directory_link(y / "to-x", x)
+        rows = self.cli("--link-cycles", code=1)
+        self.assertEqual(rows[0]["links"], [])
+        self.assertEqual(rows[1]["links_seen"], 3)
+        self.assertEqual([(v["path"], v["target"]) for v in rows[1]["links"]],
+                         [(str(Path("x/to-y")), "y"), (str(Path("y/to-x")), "x")])
+
+    def test_self_and_parent_cycles(self):
+        cache = self.a / "cache"
+        cache.mkdir()
+        self.directory_link(cache / "back", self.a)
+        self.directory_link(cache / "self", cache)
+        row, = self.cli("--link-cycles", "--select", self.a, code=1)
+        self.assertEqual([v["target"] for v in row["links"]], [".", "cache"])
+
+    def test_cross_root_is_unmapped(self):
+        self.directory_link(self.a / "external", self.b)
+        row, = self.cli("--link-cycles", "--select", self.a)
+        self.assertEqual(row["unmapped"], 1)
+        self.assertEqual(row["links"], [])
+
+    def test_deep_graph(self):
+        edges = {n: [n + 1] for n in range(3000)}
+        edges[3000] = [1500]
+        edges[0].append(2000)
+        labels = linkscope.components(edges)
+        self.assertEqual(len(set(labels.values())), 1501)
+        self.assertEqual(labels[1500], labels[3000])
+
     def test_link_modes_exclusive(self):
         self.cli("--link-paths", "--operations", code=2)
 

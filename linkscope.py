@@ -285,7 +285,7 @@ def indirect(info):
         getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def files(root, boundaries, skipped, errors, visited, links=None):
+def files(root, boundaries, skipped, errors, visited, links=None, directories=None):
     pending = [root]
     while pending:
         folder = pending.pop()
@@ -299,6 +299,8 @@ def files(root, boundaries, skipped, errors, visited, links=None):
                 errors.append(f"Missing or duplicate directory identity: {folder}")
                 continue
             visited.add(directory)
+            if directories is not None:
+                directories[key(folder)] = folder
             with os.scandir(folder) as entries:
                 for item in entries:
                     if os.path.normcase(item.name) == ".git":
@@ -329,17 +331,82 @@ def files(root, boundaries, skipped, errors, visited, links=None):
             errors.append(str(exc))
 
 
-def link_paths(repo, selected):
+def components(edges):
+    """Iterative Kosaraju traversal so depth is independent of Python's stack."""
+    reverse = {v: [] for v in edges}
+    for src, targets in edges.items():
+        for dst in targets:
+            reverse[dst].append(src)
+    seen, order = set(), []
+    for start in edges:
+        if start in seen:
+            continue
+        stack = [(start, False)]
+        while stack:
+            node, leaving = stack.pop()
+            if leaving:
+                order.append(node)
+            elif node not in seen:
+                seen.add(node)
+                stack.append((node, True))
+                stack.extend((child, False) for child in edges[node])
+    labels = {}
+    for start in reversed(order):
+        if start in labels:
+            continue
+        pending = [start]
+        while pending:
+            node = pending.pop()
+            if node not in labels:
+                labels[node] = start
+                pending.extend(reverse[node])
+    return labels
+
+
+def directory_cycles(root, directories, links):
+    edges = {v: [] for v in directories}
+    for child in directories:
+        if child != key(root):
+            edges[os.path.dirname(child)].append(child)
+    mapped = []
+    for link in links:
+        if link["kind"] == "reparse-point":
+            continue
+        path = os.path.join(root, link["path"])
+        parent = os.path.dirname(path)
+        target = os.readlink(path)
+        if os.name == "nt":
+            if target.lower().startswith("\\\\?\\unc\\"):
+                target = "\\\\" + target[8:]
+            elif target.startswith("\\\\?\\"):
+                target = target[4:]
+            if os.path.splitdrive(target)[0] and not os.path.isabs(target):
+                continue
+        src, dst = key(parent), key(os.path.join(parent, target))
+        if dst in directories:
+            edges[src].append(dst)
+            mapped.append((link, src, dst))
+    labels = components(edges)
+    cycles = [dict(link, target=os.path.relpath(directories[dst], root))
+              for link, src, dst in mapped if labels[src] == labels[dst]]
+    return dict(root=root, links=cycles, links_seen=len(links),
+                unmapped=len(links) - len(mapped))
+
+
+def link_paths(repo, selected, cycles=False):
     boundaries = set(map(key, worktrees(repo)))
     visited = set()
     rows = []
     for root, _ in checked_roots(repo, selected, git_env()):
         links, errors = [], []
-        for _ in files(root, boundaries, Counter(), errors, visited, links):
+        directories = {} if cycles else None
+        for _ in files(root, boundaries, Counter(), errors, visited, links, directories):
             pass
         if errors:
             raise ValueError(errors[0])
-        rows.append(dict(root=root, links=sorted(links, key=lambda link: link["path"])))
+        links.sort(key=lambda link: link["path"])
+        rows.append(directory_cycles(root, directories, links) if cycles
+                    else dict(root=root, links=links))
     return rows
 
 
@@ -397,6 +464,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--submodules", action="store_true",
                        help="inspect indexed submodule checkouts and local changes recursively")
+    modes.add_argument("--link-cycles", action="store_true",
+                       help="find potential directory cycles within each worktree")
     modes.add_argument("--link-paths", action="store_true",
                        help="locate symlinks and reparse points including ignored entries")
     modes.add_argument("--operations", action="store_true",
@@ -423,15 +492,18 @@ def main():
                               *(f"{k}={m[k]}" for k in ("tracked", "untracked", "ignored") if k in m))
             return int(any(m["state"] != "match" or m["tracked"] or m["untracked"] or m["ignored"]
                            for row in rows for m in row["modules"]))
-        if args.link_paths:
-            rows = link_paths(args.C, args.select)
+        if args.link_paths or args.link_cycles:
+            rows = link_paths(args.C, args.select, args.link_cycles)
             if args.json:
                 print(json.dumps(rows, indent=2))
             else:
                 for row in rows:
                     print(ascii(row["root"]), "links:", len(row["links"]))
+                    if args.link_cycles:
+                        print("  total links:", row["links_seen"], "unmapped:", row["unmapped"])
                     for link in row["links"]:
-                        print(" ", link["kind"], ascii(link["path"]))
+                        suffix = " -> " + ascii(link["target"]) if args.link_cycles else ""
+                        print(" ", link["kind"], ascii(link["path"]) + suffix)
             return int(any(row["links"] for row in rows))
         if args.flagged_changes:
             rows = flagged_changes(args.C, args.select)

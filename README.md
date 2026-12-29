@@ -41,6 +41,39 @@ separately. Ordinary mounts may be crossed. Filesystem changes during
 the scan and platform-specific reparse behavior can hide links.
 This cannot certify that deletion is safe.
 
+## Find potential directory traversal cycles
+
+A recursive tool following links can keep revisiting the same packages.
+For a Windows example involving ignored dependencies, see
+[Codex #62662](https://github.com/openai/codex/issues/62662).
+
+```sh
+python linkscope.py -C /work/main --link-cycles
+python linkscope.py -C /work/main --link-cycles --select /work/topic --json
+```
+
+For example, if a/node_modules/b points at b and b/node_modules/a
+points at a, both links appear. An alias leading into this cycle with
+no route back to its parent stays out of the results.
+
+Each worktree is checked independently. The scanner reads symlink and
+junction destinations with readlink and compares them lexically with
+the plain directories it scanned, without walking through those links.
+It builds a graph of directory children and mapped links. A link counts
+when its destination can reach its parent, including a direct self-link.
+
+JSON reports links_seen, unmapped and a links list containing only
+cycle participants with worktree-relative path and target plus kind.
+Unmapped entries can include file links, broken links, external targets,
+chains through other links and unknown reparse points. Use --link-paths
+for the full inventory. Path aliases, case rules, and normalizing ..
+across a missing or linked component can produce misses or false alarms.
+Memory grows with the number of directories and links.
+
+Exit 1 means potential cycles, 0 means none in the mapped graph even
+if some entries were unmapped, and 2 means inspection or argument errors.
+Check the unmapped count before drawing conclusions.
+
 ## Check for interrupted operations
 
 A worktree can have an empty porcelain status during a bisect or a
